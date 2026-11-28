@@ -41,7 +41,9 @@ if [ -x /usr/local/bin/ffmpeg ]; then export PATH="/usr/local/bin:$PATH"; fi
 
 "$PYTHON_BIN" -m venv "$VENV"
 "$VENV/bin/python" -m pip install --upgrade "pip<24.1" "setuptools<70" wheel
-"$VENV/bin/python" -m pip install -r "$PACKAGE_DIR/requirements-stems.txt"
+# Install NumPy first so legacy Numba setup.py can import it on Python 3.8 / macOS 10.13.
+"$VENV/bin/python" -m pip install "numpy==1.19.5"
+"$VENV/bin/python" -m pip install --no-build-isolation -r "$PACKAGE_DIR/requirements-stems.txt"
 
 mkdir -p "$APP_SUPPORT/scripts"
 cp "$SCRIPT_DIR/stems.py" "$APP_SUPPORT/scripts/stems.py"
