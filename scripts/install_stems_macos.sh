@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PACKAGE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_SUPPORT="$HOME/Library/Application Support/DJStudioRB"
 VENV="$HOME/djstems-venv"
 PYTHON_PKG="/tmp/python-3.8.10-macosx10.9.pkg"
@@ -35,12 +37,14 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
   exit 3
 fi
 
+if [ -x /usr/local/bin/ffmpeg ]; then export PATH="/usr/local/bin:$PATH"; fi
+
 "$PYTHON_BIN" -m venv "$VENV"
 "$VENV/bin/python" -m pip install --upgrade "pip<24.1" "setuptools<70" wheel
-"$VENV/bin/python" -m pip install -r "$(cd "$(dirname "$0")" && pwd)/requirements-stems.txt"
+"$VENV/bin/python" -m pip install -r "$PACKAGE_DIR/requirements-stems.txt"
 
 mkdir -p "$APP_SUPPORT/scripts"
-cp "$(cd "$(dirname "$0")" && pwd)/scripts/stems.py" "$APP_SUPPORT/scripts/stems.py"
+cp "$SCRIPT_DIR/stems.py" "$APP_SUPPORT/scripts/stems.py"
 
 echo "Descargando y preparando el modelo Spleeter 4stems..."
 "$VENV/bin/python" - <<'PY'
