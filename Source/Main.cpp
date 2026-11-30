@@ -2615,7 +2615,17 @@ private:
     void activateCompletedStems(int deckNumber)
     {
         auto jobState = (deckNumber == 0 ? stemsJobA : stemsJobB);
-        if (jobState == nullptr || jobState->load() != 2)
+        if (jobState == nullptr)
+            return;
+        const int jobResult = jobState->load();
+        if (jobResult == -1)
+        {
+            if (jobState->exchange(0) == -1)
+                status.setText("STEMS no se pudieron preparar. Comprueba la instalación de Python, Spleeter y FFmpeg.",
+                               juce::dontSendNotification);
+            return;
+        }
+        if (jobResult != 2)
             return;
 
         auto& loadedFile = (deckNumber == 0 ? loadedTrackA : loadedTrackB);
@@ -2780,7 +2790,9 @@ private:
         }
 
         auto& loadedFile = (deckNumber == 0 ? loadedTrackA : loadedTrackB);
-        auto jobState = (deckNumber == 0 ? stemsJobA : stemsJobB);
+        auto& jobSlot = (deckNumber == 0 ? stemsJobA : stemsJobB);
+        auto jobState = std::make_shared<std::atomic<int>>(stemsReady ? 0 : 1);
+        jobSlot = jobState;
         loadedFile = file;
         if (stemsReady)
         {
