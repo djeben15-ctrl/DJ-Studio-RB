@@ -1766,6 +1766,9 @@ private:
     // Per-deck STEMS toggles; audio routing will consume these once stem buffers are loaded.
     std::atomic<bool> stemEnabledA[4] = { true, true, true, true };
     std::atomic<bool> stemEnabledB[4] = { true, true, true, true };
+    juce::File loadedTrackA, loadedTrackB;
+    std::shared_ptr<std::atomic<int>> stemsJobA = std::make_shared<std::atomic<int>>(0);
+    std::shared_ptr<std::atomic<int>> stemsJobB = std::make_shared<std::atomic<int>>(0);
     double hotCuePositionsA[8] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
     double hotCuePositionsB[8] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
     double loopInA = 0.0, loopOutA = 0.0, loopInB = 0.0, loopOutB = 0.0;
@@ -2203,6 +2206,8 @@ private:
 
     void timerCallback() override
     {
+        activateCompletedStems(0);
+        activateCompletedStems(1);
         vuMeterA.setLevel(meterLevelA.load());
         vuMeterB.setLevel(meterLevelB.load());
 
@@ -2520,7 +2525,8 @@ private:
         cacheFile.replaceWithText(lines.joinIntoString("\\n"));
     }
 
-    void startStemsSeparationInBackground(const juce::File& audioFile)
+    void startStemsSeparationInBackground(
+        const juce::File& audioFile, std::shared_ptr<std::atomic<int>> jobState)
     {
         const auto sourcePath = audioFile.getFullPathName();
         const auto pythonPath = juce::File::getSpecialLocation(
@@ -2531,11 +2537,14 @@ private:
 
         // Separation runs outside the JUCE audio and message threads. It never
         // blocks playback, Scratch, KEY LOCK, PITCH, or the user interface.
-        std::thread([sourcePath, pythonPath, helperPath]()
+        std::thread([sourcePath, pythonPath, helperPath, jobState]()
         {
             if (!juce::File(pythonPath).existsAsFile()
                 || !juce::File(helperPath).existsAsFile())
+            {
+                jobState->store(-1);
                 return;
+            }
 
             juce::ChildProcess process;
             juce::StringArray arguments;
@@ -2543,12 +2552,20 @@ private:
             arguments.add(helperPath);
             arguments.add(sourcePath);
             if (process.start(arguments))
+            {
                 process.waitForProcessToFinish(-1);
+                jobState->store(2);
+            }
+            else
+            {
+                jobState->store(-1);
+            }
         }).detach();
     }
 
     std::unique_ptr<juce::PositionableAudioSource> createCachedStemSource(
-        const juce::File& audioFile, std::atomic<bool>* enabledFlags)
+        const juce::File& audioFile, std::atomic<bool>* enabledFlags,
+        double* stemSampleRate = nullptr)
     {
         const auto cacheRoot = juce::File::getSpecialLocation(
             juce::File::userApplicationDataDirectory)
@@ -2589,8 +2606,73 @@ private:
                 return nullptr;
         }
 
+        if (stemSampleRate != nullptr)
+            *stemSampleRate = expectedRate;
         return std::make_unique<StemMixPositionableAudioSource>(
             std::move(buffers), enabledFlags);
+    }
+
+    void activateCompletedStems(int deckNumber)
+    {
+        auto jobState = (deckNumber == 0 ? stemsJobA : stemsJobB);
+        if (jobState == nullptr)
+            return;
+        const int jobResult = jobState->load();
+        if (jobResult == -1)
+        {
+            if (jobState->exchange(0) == -1)
+                status.setText("STEMS no se pudieron preparar. Comprueba la instalación de Python, Spleeter y FFmpeg.",
+                               juce::dontSendNotification);
+            return;
+        }
+        if (jobResult != 2)
+            return;
+
+        auto& loadedFile = (deckNumber == 0 ? loadedTrackA : loadedTrackB);
+        if (!loadedFile.existsAsFile())
+        {
+            jobState->store(-1);
+            return;
+        }
+
+        // Scratching reads the original decoded buffer directly. Defer source
+        // replacement until the jog handoff has returned to the transport.
+        if (deckNumber == 0 ? scratchingA.load() : scratchingB.load())
+            return;
+
+        double stemRate = 0.0;
+        auto stemSource = createCachedStemSource(
+            loadedFile, deckNumber == 0 ? stemEnabledA : stemEnabledB, &stemRate);
+        if (stemSource == nullptr || stemRate <= 0.0)
+        {
+            jobState->store(-1);
+            status.setText("STEMS: no se pudieron validar los cuatro WAV. La pista original sigue activa.",
+                           juce::dontSendNotification);
+            return;
+        }
+
+        auto& transport = (deckNumber == 0 ? transportA : transportB);
+        auto& memorySource = (deckNumber == 0 ? memorySourceA : memorySourceB);
+        auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
+        const bool wasPlaying = transport.isPlaying();
+        const double position = transport.getCurrentPosition();
+
+        // Swap on JUCE's message thread, retaining playback position and state.
+        transport.stop();
+        transport.setSource(nullptr);
+        memorySource.reset();
+        memorySource = std::move(stemSource);
+        transport.setSource(memorySource.get(), 0, nullptr, stemRate);
+        transport.setPosition(position);
+        pitchSource.resetStream();
+        if (wasPlaying)
+            transport.start();
+        pitchSource.wakeRenderer();
+
+        jobState->store(0);
+        status.setText("STEMS activos en DECK " + juce::String(deckNumber == 0 ? "A" : "B")
+            + ": VOCALS, DRUMS, BASS y OTHER ya controlan el audio.",
+            juce::dontSendNotification);
     }
 
     void loadTrackFromFile(int deckNumber, const juce::File& file)
@@ -2654,8 +2736,9 @@ private:
         // The complete track has already been decoded into decodedAudio above.
         // Reuse that buffer for playback so MP3 decoding cannot starve the
         // SoundTouch renderer while KEY LOCK is active.
+        double playbackSampleRate = sourceSampleRate;
         auto newSource = createCachedStemSource(
-            file, deckNumber == 0 ? stemEnabledA : stemEnabledB);
+            file, deckNumber == 0 ? stemEnabledA : stemEnabledB, &playbackSampleRate);
         const bool stemsReady = (newSource != nullptr);
         if (!stemsReady)
             newSource = std::make_unique<juce::MemoryAudioSource>(
@@ -2672,7 +2755,7 @@ private:
             sourceSampleRateA = sourceSampleRate;
             scratchingA.store(false);
             memorySourceA = std::move(newSource);
-            transportA.setSource(memorySourceA.get(), 0, nullptr, sourceSampleRate);
+            transportA.setSource(memorySourceA.get(), 0, nullptr, playbackSampleRate);
             trackA.setText(file.getFileName(), juce::dontSendNotification);
             detectedBpmA = detectedBpm;
             bpmLabelA.setText(detectedBpmA > 0.0
@@ -2694,7 +2777,7 @@ private:
             sourceSampleRateB = sourceSampleRate;
             scratchingB.store(false);
             memorySourceB = std::move(newSource);
-            transportB.setSource(memorySourceB.get(), 0, nullptr, sourceSampleRate);
+            transportB.setSource(memorySourceB.get(), 0, nullptr, playbackSampleRate);
             trackB.setText(file.getFileName(), juce::dontSendNotification);
             detectedBpmB = detectedBpm;
             bpmLabelB.setText(detectedBpmB > 0.0
@@ -2706,15 +2789,25 @@ private:
             playB.setButtonText("PLAY");
         }
 
-        // Prepare reusable STEMS files in the background after the track loads.
-        // The audio continues to use the original track until stem buffers are
-        // connected and validated in the next integration stage.
-        if (!stemsReady)
-            startStemsSeparationInBackground(file);
-        status.setText(stemsReady
-            ? "STEMS listos: VOCALS, DRUMS, BASS y OTHER controlan el audio. Pulsa PLAY."
-            : "Pista cargada. STEMS se están preparando en segundo plano; vuelve a cargarla cuando termine el análisis.",
-            juce::dontSendNotification);
+        auto& loadedFile = (deckNumber == 0 ? loadedTrackA : loadedTrackB);
+        auto& jobSlot = (deckNumber == 0 ? stemsJobA : stemsJobB);
+        auto jobState = std::make_shared<std::atomic<int>>(stemsReady ? 0 : 1);
+        jobSlot = jobState;
+        loadedFile = file;
+        if (stemsReady)
+        {
+            jobState->store(0);
+            status.setText("STEMS activos en DECK " + juce::String(deckNumber == 0 ? "A" : "B")
+                + ": VOCALS, DRUMS, BASS y OTHER controlan el audio.",
+                juce::dontSendNotification);
+        }
+        else
+        {
+            jobState->store(1);
+            startStemsSeparationInBackground(file, jobState);
+            status.setText("Pista cargada. Preparando STEMS automáticamente; no necesitas volver a cargarla.",
+                juce::dontSendNotification);
+        }
     }
 };
 
