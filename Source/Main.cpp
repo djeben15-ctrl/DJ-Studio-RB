@@ -2070,7 +2070,8 @@ private:
                                 : false, juce::dontSendNotification);
                         }
                         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
-                            + ": STEMS seleccionado. Motor de audio en integración.", juce::dontSendNotification);
+                            + ": STEMS seleccionado. Los botones silenciarán cada pista cuando los cuatro WAV estén cargados.",
+                            juce::dontSendNotification);
                     }
                     else
                     {
@@ -2104,9 +2105,11 @@ private:
                         enabled.store(nextState);
                         pads[i].setToggleState(nextState, juce::dontSendNotification);
                         const juce::String stemNames[] = { "VOCALS", "DRUMS", "BASS", "OTHER" };
+                        const auto& job = (deckNumber == 0 ? stemsJobA : stemsJobB);
+                        const bool sourceReady = job != nullptr && job->load() == 0;
                         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
                             + " STEM " + stemNames[i] + (nextState ? " activado." : " silenciado.")
-                            + " (controles visuales; conexión de audio pendiente).",
+                            + (sourceReady ? " Audio STEMS aplicado." : " Esperando que termine la separación; el audio original sigue activo."),
                             juce::dontSendNotification);
                         return;
                     }
@@ -2554,7 +2557,9 @@ private:
             if (process.start(arguments))
             {
                 process.waitForProcessToFinish(-1);
-                jobState->store(2);
+                // A launched process is not necessarily a successful separation.
+                // Only attempt to switch the deck to STEMS when Spleeter exits cleanly.
+                jobState->store(process.getExitCode() == 0 ? 2 : -1);
             }
             else
             {
