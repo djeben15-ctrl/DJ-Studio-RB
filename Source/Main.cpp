@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <thread>
+#include <mutex>
 
 
 // Fallback BPM estimator based on the autocorrelation of short-window energy.
@@ -1155,7 +1156,7 @@ public:
 
         // A 30 Hz UI refresh reduces message-thread load on older Intel Macs.
         // Poll scratch handoff frequently so the deck resumes with minimal latency.
-        startTimerHz(120);
+        startTimerHz(60);
     }
 
     ~DJStudioRB() override
@@ -1706,9 +1707,8 @@ private:
     std::unique_ptr<juce::PositionableAudioSource> memorySourceA, memorySourceB;
     juce::AudioBuffer<float> scratchA, scratchB;
     std::shared_ptr<juce::AudioBuffer<float>> trackAudioA, trackAudioB;
-    // Scratch callback reads stable raw pointers only; retain decoded buffers until shutdown
-    // so no shared_ptr refcount/lock/destruction work occurs on the real-time audio thread.
-    std::vector<std::shared_ptr<juce::AudioBuffer<float>>> retainedScratchAudio;
+    // Only the current decoded track per deck is retained. Publish scratch pointers
+    // under the device callback lock on the message thread.
     std::atomic<juce::AudioBuffer<float>*> scratchAudioA{ nullptr }, scratchAudioB{ nullptr };
     std::atomic<bool> scratchingA{ false }, scratchingB{ false };
     std::atomic<double> scratchPositionA{ 0.0 }, scratchPositionB{ 0.0 };
@@ -2565,6 +2565,9 @@ private:
         // blocks playback, Scratch, KEY LOCK, PITCH, or the user interface.
         std::thread([sourcePath, pythonPath, helperPath, jobState]()
         {
+            // One inference process at a time across both decks.
+            static std::mutex separationMutex;
+            const std::lock_guard<std::mutex> guard(separationMutex);
             const auto logFile = juce::File::getSpecialLocation(juce::File::userHomeDirectory)
                 .getChildFile("Library/Application Support/DJStudioRB").getChildFile("stems-last.log");
             logFile.getParentDirectory().createDirectory();
@@ -2581,6 +2584,11 @@ private:
             arguments.add(pythonPath);
             arguments.add(helperPath);
             arguments.add(sourcePath);
+            // Lower the priority of CPU-intensive inference on older Intel Macs.
+            arguments.insert(0, "10");
+            arguments.insert(0, "-n");
+            arguments.insert(0, "/usr/bin/nice");
+            logFile.replaceWithText("STEMS: iniciando analisis de " + sourcePath);
             if (process.start(arguments))
             {
                 const auto diagnostic = process.readAllProcessOutput();
@@ -2792,11 +2800,15 @@ private:
             transportA.stop();
             transportA.setSource(nullptr);
             memorySourceA.reset();
-            retainedScratchAudio.push_back(decodedAudio); // Keep the published raw pointer alive until shutdown.
-            std::atomic_store(&trackAudioA, decodedAudio);
-            scratchAudioA.store(decodedAudio.get(), std::memory_order_release);
-            sourceSampleRateA = sourceSampleRate;
-            scratchingA.store(false);
+            // Keep the old buffer alive until the callback can no longer access it.
+            auto previousAudio = std::atomic_load(&trackAudioA);
+            {
+                const juce::ScopedLock callbackLock(deviceManager.getAudioCallbackLock());
+                scratchingA.store(false);
+                std::atomic_store(&trackAudioA, decodedAudio);
+                scratchAudioA.store(decodedAudio.get(), std::memory_order_release);
+                sourceSampleRateA = sourceSampleRate;
+            }
             memorySourceA = std::move(newSource);
             transportA.setSource(memorySourceA.get(), 0, nullptr, playbackSampleRate);
             stemsActiveA.store(stemsReady); stemMuteGateA.store(false); pitchSourceA.resetStream();
@@ -2815,11 +2827,15 @@ private:
             transportB.stop();
             transportB.setSource(nullptr);
             memorySourceB.reset();
-            retainedScratchAudio.push_back(decodedAudio); // Keep the published raw pointer alive until shutdown.
-            std::atomic_store(&trackAudioB, decodedAudio);
-            scratchAudioB.store(decodedAudio.get(), std::memory_order_release);
-            sourceSampleRateB = sourceSampleRate;
-            scratchingB.store(false);
+            // Keep the old buffer alive until the callback can no longer access it.
+            auto previousAudio = std::atomic_load(&trackAudioB);
+            {
+                const juce::ScopedLock callbackLock(deviceManager.getAudioCallbackLock());
+                scratchingB.store(false);
+                std::atomic_store(&trackAudioB, decodedAudio);
+                scratchAudioB.store(decodedAudio.get(), std::memory_order_release);
+                sourceSampleRateB = sourceSampleRate;
+            }
             memorySourceB = std::move(newSource);
             transportB.setSource(memorySourceB.get(), 0, nullptr, playbackSampleRate);
             stemsActiveB.store(stemsReady); stemMuteGateB.store(false); pitchSourceB.resetStream();
@@ -2860,7 +2876,7 @@ class DJStudioRBApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DJ Studio RB"; }
-    const juce::String getApplicationVersion() override { return "0.8.0"; }
+    const juce::String getApplicationVersion() override { return "4.1.0"; }
 
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
