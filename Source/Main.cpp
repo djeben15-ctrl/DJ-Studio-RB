@@ -2489,8 +2489,8 @@ private:
     juce::File getTrackAnalysisCacheFile(const juce::File& audioFile) const
     {
         auto cacheDirectory = juce::File::getSpecialLocation(
-            juce::File::userApplicationDataDirectory)
-            .getChildFile("DJStudioRB").getChildFile("TrackAnalysis");
+            juce::File::userHomeDirectory)
+            .getChildFile("Library/Application Support/DJStudioRB").getChildFile("TrackAnalysis");
         cacheDirectory.createDirectory();
         const auto cacheKey = juce::String(audioFile.getFullPathName().hashCode());
         return cacheDirectory.getChildFile(cacheKey + ".analysis");
@@ -2537,15 +2537,15 @@ private:
         const auto pythonPath = juce::File::getSpecialLocation(
             juce::File::userHomeDirectory).getChildFile("djstems-venv/bin/python").getFullPathName();
         const auto helperPath = juce::File::getSpecialLocation(
-            juce::File::userApplicationDataDirectory)
-            .getChildFile("DJStudioRB/scripts/stems2.py").getFullPathName();
+            juce::File::userHomeDirectory)
+            .getChildFile("Library/Application Support/DJStudioRB/scripts/stems2.py").getFullPathName();
 
         // Separation runs outside the JUCE audio and message threads. It never
         // blocks playback, Scratch, KEY LOCK, PITCH, or the user interface.
         std::thread([sourcePath, pythonPath, helperPath, jobState]()
         {
-            const auto logFile = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                .getChildFile("DJStudioRB").getChildFile("stems-last.log");
+            const auto logFile = juce::File::getSpecialLocation(juce::File::userHomeDirectory)
+                .getChildFile("Library/Application Support/DJStudioRB").getChildFile("stems-last.log");
             logFile.getParentDirectory().createDirectory();
             if (!juce::File(pythonPath).existsAsFile()
                 || !juce::File(helperPath).existsAsFile())
@@ -2582,11 +2582,11 @@ private:
         double* stemSampleRate = nullptr)
     {
         const auto cacheRoot = juce::File::getSpecialLocation(
-            juce::File::userApplicationDataDirectory)
-            .getChildFile("DJStudioRB").getChildFile("STEMS2");
+            juce::File::userHomeDirectory)
+            .getChildFile("Library/Application Support/DJStudioRB").getChildFile("STEMS2");
         const auto cacheName = audioFile.getFileNameWithoutExtension() + "_"
             + juce::String(audioFile.getSize()) + "_"
-            + juce::String(audioFile.getLastModificationTime().getSeconds());
+            + juce::String(audioFile.getLastModificationTime().toMilliseconds() / 1000);
         const auto stemFolder = cacheRoot.getChildFile(cacheName);
         const auto manifestFile = stemFolder.getChildFile("manifest.json");
         if (!manifestFile.existsAsFile())
