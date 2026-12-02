@@ -211,7 +211,7 @@ private:
     // changes arrive late because already-rendered audio cannot be retimed.
     // Underrun counters are zero on the user's system, so prioritize control
     // responsiveness rather than adding more latency.
-    static constexpr int targetBuffered = 16384;
+    static constexpr int targetBuffered = 4096;
     juce::AudioTransportSource& transport;
     juce::ResamplingAudioSource resampler;
     std::unique_ptr<RubberBand::RubberBandStretcher> rubberBand;
@@ -2128,8 +2128,9 @@ private:
                         const bool sourceReady = job != nullptr && job->load() == 0;
                         auto& gate = deckNumber == 0 ? stemMuteGateA : stemMuteGateB;
                         gate.store(!sourceReady && (! (deckNumber == 0 ? stemEnabledA[0] : stemEnabledB[0]).load() || !(deckNumber == 0 ? stemEnabledA[1] : stemEnabledB[1]).load()));
+                        // Apply stem gains to future blocks without resetting the pitch engine.
                         if (sourceReady)
-                            (deckNumber == 0 ? pitchSourceA : pitchSourceB).resetStream();
+                            (deckNumber == 0 ? pitchSourceA : pitchSourceB).wakeRenderer();
                         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
                             + " STEM " + stemNames[i] + (nextState ? " activado." : " silenciado.")
                             + (sourceReady ? " Audio STEMS aplicado." : " STEMS no listos: salida silenciada si una pista está desactivada."),
@@ -2232,6 +2233,23 @@ private:
 
     void timerCallback() override
     {
+        // Do not launch expensive inference while either deck is playing.
+        if (!transportA.isPlaying() && !transportB.isPlaying()
+            && !scratchingA.load() && !scratchingB.load())
+        {
+            for (int deck = 0; deck < 2; ++deck)
+            {
+                auto job = deck == 0 ? stemsJobA : stemsJobB;
+                if (job != nullptr && job->load() == 3)
+                {
+                    auto other = deck == 0 ? stemsJobB : stemsJobA;
+                    if (other != nullptr && other->load() == 1) continue;
+                    job->store(1);
+                    startStemsSeparationInBackground(deck == 0 ? loadedTrackA : loadedTrackB, job);
+                    break;
+                }
+            }
+        }
         activateCompletedStems(0);
         activateCompletedStems(1);
         vuMeterA.setLevel(meterLevelA.load());
@@ -2674,6 +2692,8 @@ private:
         }
         if (jobResult != 2)
             return;
+        // Never replace a live deck source; install separated tracks when stopped.
+        if ((deckNumber == 0 ? transportA : transportB).isPlaying()) return;
 
         auto& loadedFile = (deckNumber == 0 ? loadedTrackA : loadedTrackB);
         if (!loadedFile.existsAsFile())
@@ -2864,9 +2884,8 @@ private:
         }
         else
         {
-            jobState->store(1);
-            startStemsSeparationInBackground(file, jobState);
-            status.setText("Pista cargada. Preparando STEMS automáticamente; no necesitas volver a cargarla.",
+            jobState->store(3);
+            status.setText("STEMS pendientes: detén ambos decks para iniciar el análisis.",
                 juce::dontSendNotification);
         }
     }
@@ -2876,7 +2895,7 @@ class DJStudioRBApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DJ Studio RB"; }
-    const juce::String getApplicationVersion() override { return "4.1.0"; }
+    const juce::String getApplicationVersion() override { return "4.2.0"; }
 
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
