@@ -53,6 +53,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: DJ-Studio-RB-macOS-High-Sierra-V3-test
-          path: dist/DJ-Studio-RB-macOS-Intel.zip
+          path: dist/DJ-Studio-RB-macOS-Intel-v3-test.zip
           if-no-files-found: error
           retention-days: 14
