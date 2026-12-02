@@ -847,14 +847,14 @@ private:
     float level = 0.0f;
 };
 
-// Positionable four-stem source. It sums only enabled stems in the transport's
+// Positionable two-stem source. It sums only enabled stems in the transport's
 // worker path, so mute toggles are atomic and require no locks or allocations
 // in the audio callback.
 class StemMixPositionableAudioSource : public juce::PositionableAudioSource
 {
 public:
     StemMixPositionableAudioSource(
-        std::array<std::shared_ptr<juce::AudioBuffer<float>>, 4> stemBuffers,
+        std::array<std::shared_ptr<juce::AudioBuffer<float>>, 2> stemBuffers,
         std::atomic<bool>* enabledFlags)
         : stems(std::move(stemBuffers)), enabled(enabledFlags)
     {
@@ -872,7 +872,7 @@ public:
         info.clearActiveBufferRegion();
         const auto start = readPosition.fetch_add(info.numSamples);
         const int channels = juce::jmin(2, info.buffer->getNumChannels());
-        for (int stem = 0; stem < 4; ++stem)
+        for (int stem = 0; stem < 2; ++stem)
         {
             if (!enabled[stem].load(std::memory_order_relaxed) || stems[stem] == nullptr)
                 continue;
@@ -903,7 +903,7 @@ public:
     void setLooping(bool shouldLoop) override { looping.store(shouldLoop); }
 
 private:
-    std::array<std::shared_ptr<juce::AudioBuffer<float>>, 4> stems;
+    std::array<std::shared_ptr<juce::AudioBuffer<float>>, 2> stems;
     std::atomic<bool>* enabled = nullptr;
     std::atomic<juce::int64> readPosition{ 0 };
     std::atomic<bool> looping{ false };
@@ -1764,8 +1764,8 @@ private:
     juce::TextButton loopInButtonB{"IN"}, loopOutButtonB{"OUT"}, reloopButtonB{"RELOOP"};
     int activePadModeA = 0, activePadModeB = 0;
     // Per-deck STEMS toggles; audio routing will consume these once stem buffers are loaded.
-    std::atomic<bool> stemEnabledA[4] = { true, true, true, true };
-    std::atomic<bool> stemEnabledB[4] = { true, true, true, true };
+    std::atomic<bool> stemEnabledA[2] = { true, true };
+    std::atomic<bool> stemEnabledB[2] = { true, true };
     juce::File loadedTrackA, loadedTrackB;
     std::shared_ptr<std::atomic<int>> stemsJobA = std::make_shared<std::atomic<int>>(-2);
     std::shared_ptr<std::atomic<int>> stemsJobB = std::make_shared<std::atomic<int>>(-2);
@@ -2061,16 +2061,16 @@ private:
                         for (int pad = 0; pad < 8; ++pad)
                         {
                             const juce::String stemNames[] = {
-                                "VOCALS", "DRUMS", "BASS", "OTHER", "", "", "", ""
+                                "VOCALS", "INST", "", "", "", "", "", ""
                             };
                             pads[pad].setButtonText(stemNames[pad]);
-                            pads[pad].setEnabled(pad < 4);
-                            pads[pad].setToggleState(pad < 4
+                            pads[pad].setEnabled(pad < 2);
+                            pads[pad].setToggleState(pad < 2
                                 ? (deckNumber == 0 ? stemEnabledA[pad].load() : stemEnabledB[pad].load())
                                 : false, juce::dontSendNotification);
                         }
                         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
-                            + ": STEMS seleccionado. Los botones silenciarán cada pista cuando los cuatro WAV estén cargados.",
+                            + ": STEMS seleccionado. Los botones silenciarán cada pista cuando los dos WAV estén cargados.",
                             juce::dontSendNotification);
                     }
                     else
@@ -2098,13 +2098,13 @@ private:
                     const int activeMode = (deckNumber == 0 ? activePadModeA : activePadModeB);
                     if (activeMode == 2)
                     {
-                        if (i >= 4)
+                        if (i >= 2)
                             return;
                         auto& enabled = (deckNumber == 0 ? stemEnabledA[i] : stemEnabledB[i]);
                         const bool nextState = !enabled.load();
                         enabled.store(nextState);
                         pads[i].setToggleState(nextState, juce::dontSendNotification);
-                        const juce::String stemNames[] = { "VOCALS", "DRUMS", "BASS", "OTHER" };
+                        const juce::String stemNames[] = { "VOCALS", "INSTRUMENTAL" };
                         const auto& job = (deckNumber == 0 ? stemsJobA : stemsJobB);
                         const bool sourceReady = job != nullptr && job->load() == 0;
                         if (sourceReady)
@@ -2580,7 +2580,7 @@ private:
     {
         const auto cacheRoot = juce::File::getSpecialLocation(
             juce::File::userApplicationDataDirectory)
-            .getChildFile("DJStudioRB").getChildFile("STEMS");
+            .getChildFile("DJStudioRB").getChildFile("STEMS2");
         const auto cacheName = audioFile.getFileNameWithoutExtension() + "_"
             + juce::String(audioFile.getSize()) + "_"
             + juce::String(audioFile.getLastModificationTime().getSeconds());
@@ -2590,15 +2590,15 @@ private:
             return nullptr;
         const auto manifest = juce::JSON::parse(manifestFile.loadFileAsString());
         if (manifest.getProperty("status", juce::var()).toString() != "complete"
-            || manifest.getProperty("model", juce::var()).toString() != "spleeter:4stems"
+            || manifest.getProperty("model", juce::var()).toString() != "spleeter:2stems"
             || manifest.getProperty("source", juce::var()).toString() != audioFile.getFullPathName())
             return nullptr;
-        const juce::String stemNames[] = { "vocals", "drums", "bass", "other" };
+        const juce::String stemNames[] = { "vocals", "accompaniment" };
 
-        std::array<std::shared_ptr<juce::AudioBuffer<float>>, 4> buffers;
+        std::array<std::shared_ptr<juce::AudioBuffer<float>>, 2> buffers;
         int expectedSamples = -1;
         double expectedRate = 0.0;
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < 2; ++i)
         {
             const auto stemFile = stemFolder.getChildFile(stemNames[i] + ".wav");
             if (!stemFile.existsAsFile())
@@ -2666,7 +2666,7 @@ private:
         if (stemSource == nullptr || stemRate <= 0.0)
         {
             jobState->store(-1);
-            status.setText("STEMS: no se pudieron validar los cuatro WAV. La pista original sigue activa.",
+            status.setText("STEMS: no se pudieron validar los dos WAV. La pista original sigue activa.",
                            juce::dontSendNotification);
             return;
         }
@@ -2691,7 +2691,7 @@ private:
 
         jobState->store(0);
         status.setText("STEMS activos en DECK " + juce::String(deckNumber == 0 ? "A" : "B")
-            + ": VOCALS, DRUMS, BASS y OTHER ya controlan el audio.",
+            + ": VOCALS e INSTRUMENTAL ya controlan el audio.",
             juce::dontSendNotification);
     }
 
@@ -2818,7 +2818,7 @@ private:
         {
             jobState->store(0);
             status.setText("STEMS activos en DECK " + juce::String(deckNumber == 0 ? "A" : "B")
-                + ": VOCALS, DRUMS, BASS y OTHER controlan el audio.",
+                + ": VOCALS e INSTRUMENTAL controlan el audio.",
                 juce::dontSendNotification);
         }
         else
