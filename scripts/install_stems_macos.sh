@@ -29,9 +29,10 @@ if [ -z "$PYTHON_BIN" ]; then
   PYTHON_BIN="/Library/Frameworks/Python.framework/Versions/3.8/bin/python3.8"
 fi
 
-if ! command -v ffmpeg >/dev/null 2>&1; then
+export PATH="$APP_SUPPORT/bin:/usr/local/bin:/opt/local/bin:/opt/homebrew/bin:$PATH"
+if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
   echo ""
-  echo "No se encontró FFmpeg."
+  echo "No se encontró FFmpeg o FFprobe."
   echo "Instala FFmpeg compatible con macOS 10.13 y vuelve a ejecutar este instalador."
   echo "STEMS no se activará hasta completar ese requisito."
   exit 3
@@ -45,13 +46,24 @@ if [ -x /usr/local/bin/ffmpeg ]; then export PATH="/usr/local/bin:$PATH"; fi
 "$VENV/bin/python" -m pip install "numpy==1.19.5"
 "$VENV/bin/python" -m pip install --no-build-isolation -r "$PACKAGE_DIR/requirements-stems.txt"
 
-mkdir -p "$APP_SUPPORT/scripts"
-cp "$SCRIPT_DIR/stems.py" "$APP_SUPPORT/scripts/stems.py"
+mkdir -p "$APP_SUPPORT/scripts" "$APP_SUPPORT/bin" "$APP_SUPPORT/pretrained_models"
+for tool in ffmpeg ffprobe; do
+  resolved="$(command -v "$tool")"
+  "$resolved" -version >/dev/null
+  if [ "$resolved" != "$APP_SUPPORT/bin/$tool" ]; then
+    ln -sfn "$resolved" "$APP_SUPPORT/bin/$tool"
+  fi
+done
+export MODEL_PATH="$APP_SUPPORT/pretrained_models"
+cp "$SCRIPT_DIR/stems.py" "$APP_SUPPORT/scripts/stems2.py"
 
-echo "Descargando y preparando el modelo Spleeter 4stems..."
+echo "Descargando y preparando el modelo Spleeter 2stems..."
 "$VENV/bin/python" - <<'PY'
 from spleeter.separator import Separator
-Separator("spleeter:4stems", multiprocess=False)
+import numpy as np
+separator = Separator("spleeter:2stems", multiprocess=False)
+result = separator.separate(np.zeros((44100, 2), dtype=np.float32))
+assert set(result) == {"vocals", "accompaniment"}
 print("STEMS_ENGINE_READY")
 PY
 
