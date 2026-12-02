@@ -1767,8 +1767,8 @@ private:
     std::atomic<bool> stemEnabledA[4] = { true, true, true, true };
     std::atomic<bool> stemEnabledB[4] = { true, true, true, true };
     juce::File loadedTrackA, loadedTrackB;
-    std::shared_ptr<std::atomic<int>> stemsJobA = std::make_shared<std::atomic<int>>(0);
-    std::shared_ptr<std::atomic<int>> stemsJobB = std::make_shared<std::atomic<int>>(0);
+    std::shared_ptr<std::atomic<int>> stemsJobA = std::make_shared<std::atomic<int>>(-2);
+    std::shared_ptr<std::atomic<int>> stemsJobB = std::make_shared<std::atomic<int>>(-2);
     double hotCuePositionsA[8] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
     double hotCuePositionsB[8] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
     double loopInA = 0.0, loopOutA = 0.0, loopInB = 0.0, loopOutB = 0.0;
@@ -2107,6 +2107,8 @@ private:
                         const juce::String stemNames[] = { "VOCALS", "DRUMS", "BASS", "OTHER" };
                         const auto& job = (deckNumber == 0 ? stemsJobA : stemsJobB);
                         const bool sourceReady = job != nullptr && job->load() == 0;
+                        if (sourceReady)
+                            (deckNumber == 0 ? pitchSourceA : pitchSourceB).resetStream();
                         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
                             + " STEM " + stemNames[i] + (nextState ? " activado." : " silenciado.")
                             + (sourceReady ? " Audio STEMS aplicado." : " Esperando que termine la separación; el audio original sigue activo."),
@@ -2556,7 +2558,11 @@ private:
             arguments.add(sourcePath);
             if (process.start(arguments))
             {
-                process.waitForProcessToFinish(-1);
+                const auto diagnostic = process.readAllProcessOutput();
+                 process.waitForProcessToFinish(-1);
+                 const auto logFile = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                     .getChildFile("DJStudioRB").getChildFile("stems-last.log");
+                 logFile.replaceWithText(diagnostic);
                 // A launched process is not necessarily a successful separation.
                 // Only attempt to switch the deck to STEMS when Spleeter exits cleanly.
                 jobState->store(process.getExitCode() == 0 ? 2 : -1);
@@ -2625,7 +2631,7 @@ private:
         const int jobResult = jobState->load();
         if (jobResult == -1)
         {
-            if (jobState->exchange(0) == -1)
+            if (jobState->exchange(-2) == -1)
                 status.setText("STEMS no se pudieron preparar. Comprueba la instalación de Python, Spleeter y FFmpeg.",
                                juce::dontSendNotification);
             return;
