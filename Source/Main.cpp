@@ -1161,6 +1161,8 @@ public:
 
     ~DJStudioRB() override
     {
+        stopTimer();
+        trackLoader.removeAllJobs(true, -1);
         midiInput.reset();
         shutdownAudio();
         transportA.setSource(nullptr);
@@ -2744,22 +2746,41 @@ private:
             juce::dontSendNotification);
     }
 
+    // Generation tokens prevent an older load from replacing a newer selection.
+    unsigned int loadGenerationA = 0, loadGenerationB = 0;
+    juce::ThreadPool trackLoader{1};
+
     void loadTrackFromFile(int deckNumber, const juce::File& file)
     {
-        std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
+        auto& generation = deckNumber == 0 ? loadGenerationA : loadGenerationB;
+        const auto request = ++generation;
+        auto safe = juce::Component::SafePointer<DJStudioRB>(this);
+        status.setText("Preparando pista en segundo plano...", juce::dontSendNotification);
+        trackLoader.addJob([this, safe, file, deckNumber, request]()
+        {
+            auto publishError = [safe, deckNumber, request](const juce::String& message)
+            {
+                juce::MessageManager::callAsync([safe, deckNumber, request, message]()
+                {
+                    if (safe != nullptr && request == (deckNumber == 0 ? safe->loadGenerationA : safe->loadGenerationB))
+                        safe->status.setText(message, juce::dontSendNotification);
+                });
+            };
+            juce::AudioFormatManager localFormats;
+            localFormats.registerBasicFormats();
+
+        std::unique_ptr<juce::AudioFormatReader> reader(localFormats.createReaderFor(file));
 
         if (reader == nullptr)
         {
-            status.setText("No se pudo abrir ese formato de audio.", juce::dontSendNotification);
-            return;
+            publishError("No se pudo abrir ese formato de audio."); return;
         }
 
         const double sourceSampleRate = reader->sampleRate;
         if (reader->lengthInSamples < 2 ||
             reader->lengthInSamples > static_cast<juce::int64>(std::numeric_limits<int>::max()))
         {
-            status.setText("La pista es demasiado larga para el modo scratch en memoria.", juce::dontSendNotification);
-            return;
+            publishError("La pista es demasiado larga para el modo scratch en memoria."); return;
         }
 
         const int decodedSamples = static_cast<int>(reader->lengthInSamples);
@@ -2767,8 +2788,7 @@ private:
             static_cast<int>(reader->numChannels), decodedSamples);
         if (!reader->read(decodedAudio.get(), 0, decodedSamples, 0, true, true))
         {
-            status.setText("No se pudo preparar el audio para scratch.", juce::dontSendNotification);
-            return;
+            publishError("No se pudo preparar el audio para scratch."); return;
         }
 
         // Reuse saved Track Analysis when the source file has not changed.
@@ -2802,6 +2822,19 @@ private:
             saveCachedTrackBpm(file, detectedBpm);
         }
 
+
+            juce::MessageManager::callAsync([safe, deckNumber, request, file, decodedAudio, sourceSampleRate, decodedSamples, detectedBpm]()
+            {
+                if (safe != nullptr && request == (deckNumber == 0 ? safe->loadGenerationA : safe->loadGenerationB))
+                    safe->installPreparedTrack(deckNumber, file, decodedAudio, sourceSampleRate, decodedSamples, detectedBpm);
+            });
+        });
+    }
+
+    void installPreparedTrack(int deckNumber, const juce::File& file,
+        std::shared_ptr<juce::AudioBuffer<float>> decodedAudio,
+        double sourceSampleRate, int decodedSamples, double detectedBpm)
+    {
         // The complete track has already been decoded into decodedAudio above.
         // Reuse that buffer for playback so MP3 decoding cannot starve the
         // SoundTouch renderer while KEY LOCK is active.
@@ -2895,7 +2928,7 @@ class DJStudioRBApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DJ Studio RB"; }
-    const juce::String getApplicationVersion() override { return "4.2.0"; }
+    const juce::String getApplicationVersion() override { return "4.3.0"; }
 
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
