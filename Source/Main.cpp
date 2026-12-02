@@ -2585,6 +2585,14 @@ private:
             + juce::String(audioFile.getSize()) + "_"
             + juce::String(audioFile.getLastModificationTime().getSeconds());
         const auto stemFolder = cacheRoot.getChildFile(cacheName);
+        const auto manifestFile = stemFolder.getChildFile("manifest.json");
+        if (!manifestFile.existsAsFile())
+            return nullptr;
+        const auto manifest = juce::JSON::parse(manifestFile.loadFileAsString());
+        if (manifest.getProperty("status", juce::var()).toString() != "complete"
+            || manifest.getProperty("model", juce::var()).toString() != "spleeter:4stems"
+            || manifest.getProperty("source", juce::var()).toString() != audioFile.getFullPathName())
+            return nullptr;
         const juce::String stemNames[] = { "vocals", "drums", "bass", "other" };
 
         std::array<std::shared_ptr<juce::AudioBuffer<float>>, 4> buffers;
@@ -2596,7 +2604,8 @@ private:
             if (!stemFile.existsAsFile())
                 return nullptr;
             std::unique_ptr<juce::AudioFormatReader> stemReader(formatManager.createReaderFor(stemFile));
-            if (stemReader == nullptr || stemReader->lengthInSamples < 2
+            if (stemReader == nullptr || stemReader->numChannels < 1 || stemReader->numChannels > 2
+                || stemReader->sampleRate <= 0.0 || stemReader->lengthInSamples < 2
                 || stemReader->lengthInSamples > static_cast<juce::int64>(std::numeric_limits<int>::max()))
                 return nullptr;
             const int samples = static_cast<int>(stemReader->lengthInSamples);
