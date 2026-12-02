@@ -3,7 +3,7 @@ name: Build DJ Studio RB for macOS High Sierra
 on:
   workflow_dispatch:
   push:
-    branches: ['fix/stems-v31']
+    branches: ['fix/stems-v4-lite']
     paths:
       - 'CMakeLists.txt'
       - 'Source/**'
@@ -52,12 +52,12 @@ jobs:
           chmod +x dist/package/"Instalar STEMS.command" dist/package/scripts/install_stems_macos.sh
           # Include the app and the first-run STEMS installer in one distributable ZIP.
           ditto -c -k --sequesterRsrc --keepParent dist/package \
-            "dist/DJ-Studio-RB-macOS-Intel-v3.1-test.zip"
+            "dist/DJ-Studio-RB-macOS-Intel-v4-lite-test.zip"
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: DJ-Studio-RB-macOS-High-Sierra-V3.1-test
-          path: dist/DJ-Studio-RB-macOS-Intel-v3.1-test.zip
+          name: DJ-Studio-RB-macOS-High-Sierra-V4-LITE-test
+          path: dist/DJ-Studio-RB-macOS-Intel-v4-lite-test.zip
           if-no-files-found: error
           retention-days: 14
