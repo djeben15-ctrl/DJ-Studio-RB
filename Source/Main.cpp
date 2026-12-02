@@ -854,60 +854,63 @@ class StemMixPositionableAudioSource : public juce::PositionableAudioSource
 {
 public:
     StemMixPositionableAudioSource(
-        std::array<std::shared_ptr<juce::AudioBuffer<float>>, 2> stemBuffers,
+        std::array<std::unique_ptr<juce::AudioFormatReader>, 2> readers,
         std::atomic<bool>* enabledFlags)
-        : stems(std::move(stemBuffers)), enabled(enabledFlags)
+        : stems(std::move(readers)), enabled(enabledFlags),
+          totalSamples(stems[0]->lengthInSamples)
     {
-        if (stems[0] != nullptr)
-            totalSamples = stems[0]->getNumSamples();
+        scratch.setSize(2, 4096);
     }
-
     void prepareToPlay(int, double) override {}
     void releaseResources() override {}
 
+    // Only called by the existing pitch-render worker, not the device callback.
     void getNextAudioBlock(const juce::AudioSourceChannelInfo& info) override
     {
-        if (info.buffer == nullptr || info.numSamples <= 0)
-            return;
+        if (info.buffer == nullptr || info.numSamples <= 0) return;
         info.clearActiveBufferRegion();
-        const auto start = readPosition.fetch_add(info.numSamples);
-        const int channels = juce::jmin(2, info.buffer->getNumChannels());
-        for (int stem = 0; stem < 2; ++stem)
+        auto pos = readPosition.load();
+        int done = 0;
+        const bool on[] = { enabled[0].load(), enabled[1].load() };
+        while (done < info.numSamples)
         {
-            if (!enabled[stem].load(std::memory_order_relaxed) || stems[stem] == nullptr)
-                continue;
-            const auto& source = *stems[stem];
-            const juce::int64 remaining = juce::jmax<juce::int64>(
-                0, totalSamples - juce::jmax<juce::int64>(0, start));
-            const int available = static_cast<int>(
-                juce::jmin<juce::int64>(info.numSamples, remaining));
-            if (available <= 0)
-                continue;
-            const int sourceStart = static_cast<int>(juce::jmax<juce::int64>(0, start));
-            for (int channel = 0; channel < channels; ++channel)
+            if (pos >= totalSamples)
             {
-                const int sourceChannel = juce::jmin(channel, source.getNumChannels() - 1);
-                info.buffer->addFrom(channel, info.startSample, source,
-                                     sourceChannel, sourceStart, available);
+                if (!looping.load()) break;
+                pos = 0;
             }
+            const int count = static_cast<int>(juce::jmin<juce::int64>(
+                juce::jmin(4096, info.numSamples - done), totalSamples - pos));
+            if (count <= 0) break;
+            for (int stem = 0; stem < 2; ++stem)
+            {
+                if (!on[stem]) continue;
+                scratch.clear();
+                if (!stems[stem]->read(&scratch, 0, count, pos, true, true))
+                    continue;
+                for (int ch = 0; ch < juce::jmin(2, info.buffer->getNumChannels()); ++ch)
+                    info.buffer->addFrom(ch, info.startSample + done, scratch,
+                        stems[stem]->numChannels == 1 ? 0 : ch, 0, count);
+            }
+            pos += count;
+            done += count;
         }
+        readPosition.store(pos);
     }
-
-    void setNextReadPosition(juce::int64 newPosition) override
-    {
-        readPosition.store(juce::jlimit<juce::int64>(0, totalSamples, newPosition));
-    }
+    void setNextReadPosition(juce::int64 p) override
+    { readPosition.store(juce::jlimit<juce::int64>(0, totalSamples, p)); }
     juce::int64 getNextReadPosition() const override { return readPosition.load(); }
     juce::int64 getTotalLength() const override { return totalSamples; }
     bool isLooping() const override { return looping.load(); }
-    void setLooping(bool shouldLoop) override { looping.store(shouldLoop); }
+    void setLooping(bool b) override { looping.store(b); }
 
 private:
-    std::array<std::shared_ptr<juce::AudioBuffer<float>>, 2> stems;
-    std::atomic<bool>* enabled = nullptr;
-    std::atomic<juce::int64> readPosition{ 0 };
-    std::atomic<bool> looping{ false };
-    juce::int64 totalSamples = 0;
+    std::array<std::unique_ptr<juce::AudioFormatReader>, 2> stems;
+    std::atomic<bool>* enabled;
+    juce::AudioBuffer<float> scratch;
+    std::atomic<juce::int64> readPosition{0};
+    std::atomic<bool> looping{false};
+    const juce::int64 totalSamples;
 };
 
 class DJStudioRB : public juce::AudioAppComponent, private juce::Timer, public juce::FileDragAndDropTarget, public juce::MidiInputCallback
@@ -1268,6 +1271,12 @@ public:
                          static_cast<float>(eqHighB.getValue()), lowStateB, midStateB);
         applyFilter(scratchA, info.numSamples, static_cast<float>(filterA.getValue()), filterStateA);
         applyFilter(scratchB, info.numSamples, static_cast<float>(filterB.getValue()), filterStateB);
+
+        // Final safety gate, including EQ tails and queued pitch output.
+        if (stemMuteGateA.load() || (stemsActiveA.load() && !stemEnabledA[0].load() && !stemEnabledA[1].load()))
+            scratchA.clear(0, info.numSamples);
+        if (stemMuteGateB.load() || (stemsActiveB.load() && !stemEnabledB[0].load() && !stemEnabledB[1].load()))
+            scratchB.clear(0, info.numSamples);
 
         const float gainA = (1.0f - blend) * static_cast<float>(volumeA.getValue())
                          * static_cast<float>(channelFaderA.getValue())
@@ -1764,6 +1773,8 @@ private:
     juce::TextButton loopInButtonB{"IN"}, loopOutButtonB{"OUT"}, reloopButtonB{"RELOOP"};
     int activePadModeA = 0, activePadModeB = 0;
     // Per-deck STEMS toggles; audio routing will consume these once stem buffers are loaded.
+    std::atomic<bool> stemsActiveA{false}, stemsActiveB{false};
+    std::atomic<bool> stemMuteGateA{false}, stemMuteGateB{false};
     std::atomic<bool> stemEnabledA[2] = { true, true };
     std::atomic<bool> stemEnabledB[2] = { true, true };
     juce::File loadedTrackA, loadedTrackB;
@@ -1786,6 +1797,14 @@ private:
         const bool active = (deckNumber == 0 ? scratchingA.load() : scratchingB.load());
         if (!active)
             return;
+        // Never render the original MP3 over an active separated source.
+        // STEMS jog gestures retain seek/handoff, but direct audible scratch
+        // is temporarily unavailable until a bounded reverse-read renderer exists.
+        if (deckNumber == 0 ? stemsActiveA.load() : stemsActiveB.load())
+        {
+            destination.clear(0, numSamples);
+            return;
+        }
 
         // Never acquire/release shared_ptr on the real-time audio callback.
         auto* audio = (deckNumber == 0 ? scratchAudioA.load(std::memory_order_acquire)
@@ -2107,11 +2126,13 @@ private:
                         const juce::String stemNames[] = { "VOCALS", "INSTRUMENTAL" };
                         const auto& job = (deckNumber == 0 ? stemsJobA : stemsJobB);
                         const bool sourceReady = job != nullptr && job->load() == 0;
+                        auto& gate = deckNumber == 0 ? stemMuteGateA : stemMuteGateB;
+                        gate.store(!sourceReady && (! (deckNumber == 0 ? stemEnabledA[0] : stemEnabledB[0]).load() || !(deckNumber == 0 ? stemEnabledA[1] : stemEnabledB[1]).load()));
                         if (sourceReady)
                             (deckNumber == 0 ? pitchSourceA : pitchSourceB).resetStream();
                         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
                             + " STEM " + stemNames[i] + (nextState ? " activado." : " silenciado.")
-                            + (sourceReady ? " Audio STEMS aplicado." : " Esperando que termine la separación; el audio original sigue activo."),
+                            + (sourceReady ? " Audio STEMS aplicado." : " STEMS no listos: salida silenciada si una pista está desactivada."),
                             juce::dontSendNotification);
                         return;
                     }
@@ -2598,7 +2619,7 @@ private:
             return nullptr;
         const juce::String stemNames[] = { "vocals", "accompaniment" };
 
-        std::array<std::shared_ptr<juce::AudioBuffer<float>>, 2> buffers;
+        std::array<std::unique_ptr<juce::AudioFormatReader>, 2> buffers;
         int expectedSamples = -1;
         double expectedRate = 0.0;
         for (int i = 0; i < 2; ++i)
@@ -2621,12 +2642,7 @@ private:
                 || std::abs(stemReader->sampleRate - expectedRate) > 0.5)
                 return nullptr;
 
-            buffers[static_cast<size_t>(i)] =
-                std::make_shared<juce::AudioBuffer<float>>(
-                    static_cast<int>(stemReader->numChannels), samples);
-            if (!stemReader->read(buffers[static_cast<size_t>(i)].get(),
-                                  0, samples, 0, true, true))
-                return nullptr;
+            buffers[static_cast<size_t>(i)] = std::move(stemReader);
         }
 
         if (stemSampleRate != nullptr)
@@ -2692,6 +2708,8 @@ private:
             transport.start();
         pitchSource.wakeRenderer();
 
+        (deckNumber == 0 ? stemsActiveA : stemsActiveB).store(true);
+        (deckNumber == 0 ? stemMuteGateA : stemMuteGateB).store(false);
         jobState->store(0);
         status.setText("STEMS activos en DECK " + juce::String(deckNumber == 0 ? "A" : "B")
             + ": VOCALS e INSTRUMENTAL ya controlan el audio.",
@@ -2763,6 +2781,8 @@ private:
         auto newSource = createCachedStemSource(
             file, deckNumber == 0 ? stemEnabledA : stemEnabledB, &playbackSampleRate);
         const bool stemsReady = (newSource != nullptr);
+        auto* flags = deckNumber == 0 ? stemEnabledA : stemEnabledB;
+        flags[0].store(true); flags[1].store(true);
         if (!stemsReady)
             newSource = std::make_unique<juce::MemoryAudioSource>(
                 *decodedAudio, false, false);
@@ -2779,6 +2799,7 @@ private:
             scratchingA.store(false);
             memorySourceA = std::move(newSource);
             transportA.setSource(memorySourceA.get(), 0, nullptr, playbackSampleRate);
+            stemsActiveA.store(stemsReady); stemMuteGateA.store(false); pitchSourceA.resetStream();
             trackA.setText(file.getFileName(), juce::dontSendNotification);
             detectedBpmA = detectedBpm;
             bpmLabelA.setText(detectedBpmA > 0.0
@@ -2801,6 +2822,7 @@ private:
             scratchingB.store(false);
             memorySourceB = std::move(newSource);
             transportB.setSource(memorySourceB.get(), 0, nullptr, playbackSampleRate);
+            stemsActiveB.store(stemsReady); stemMuteGateB.store(false); pitchSourceB.resetStream();
             trackB.setText(file.getFileName(), juce::dontSendNotification);
             detectedBpmB = detectedBpm;
             bpmLabelB.setText(detectedBpmB > 0.0
