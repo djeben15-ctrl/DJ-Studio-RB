@@ -2538,15 +2538,19 @@ private:
             juce::File::userHomeDirectory).getChildFile("djstems-venv/bin/python").getFullPathName();
         const auto helperPath = juce::File::getSpecialLocation(
             juce::File::userApplicationDataDirectory)
-            .getChildFile("DJStudioRB/scripts/stems.py").getFullPathName();
+            .getChildFile("DJStudioRB/scripts/stems2.py").getFullPathName();
 
         // Separation runs outside the JUCE audio and message threads. It never
         // blocks playback, Scratch, KEY LOCK, PITCH, or the user interface.
         std::thread([sourcePath, pythonPath, helperPath, jobState]()
         {
+            const auto logFile = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                .getChildFile("DJStudioRB").getChildFile("stems-last.log");
+            logFile.getParentDirectory().createDirectory();
             if (!juce::File(pythonPath).existsAsFile()
                 || !juce::File(helperPath).existsAsFile())
             {
+                logFile.replaceWithText("STEMS: falta Python o stems2.py. Ejecuta Instalar STEMS.command de V3.1.");
                 jobState->store(-1);
                 return;
             }
@@ -2560,8 +2564,7 @@ private:
             {
                 const auto diagnostic = process.readAllProcessOutput();
                  process.waitForProcessToFinish(-1);
-                 const auto logFile = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                     .getChildFile("DJStudioRB").getChildFile("stems-last.log");
+
                  logFile.replaceWithText(diagnostic);
                 // A launched process is not necessarily a successful separation.
                 // Only attempt to switch the deck to STEMS when Spleeter exits cleanly.
