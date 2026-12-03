@@ -558,9 +558,22 @@ public:
     std::function<bool()> canChangeRoot;
     std::function<double(const juce::File&)> bpmFor;
     void updateAnalysisStatus() { refreshMetadata(); }
+    void setAnalysisState(const juce::File& file, int stage)
+    {
+        if (file == juce::File()) return;
+        analysisStates.set(file.getFullPathName(), stage);
+        tracks.repaint();
+    }
+    void setQueueSummary(int finished, int total)
+    {
+        info.setText("Analisis de lista: " + juce::String(finished) + " / " + juce::String(total)
+            + " canciones procesadas", juce::dontSendNotification);
+    }
+    void paint(juce::Graphics& g) override { g.fillAll(juce::Colour(18, 24, 33)); }
 
     MusicLibraryPanel()
     {
+        setOpaque(true);
         heading.setText("BIBLIOTECA MUSICAL", juce::dontSendNotification);
         heading.setFont(juce::Font(25.0f, juce::Font::bold));
         heading.setJustificationType(juce::Justification::centred);
@@ -641,6 +654,8 @@ private:
     std::unique_ptr<juce::FileChooser> folderChooser;
     juce::Array<juce::File> allTracks, filteredTracks;
     juce::StringArray metadata;
+    juce::Array<bool> readyRows;
+    juce::HashMap<juce::String, int> analysisStates;
     juce::File currentPlaylist;
 
     int getNumRows() override { return filteredTracks.size(); }
@@ -658,8 +673,30 @@ private:
         }
         g.setColour(juce::Colours::white);
         g.setFont(juce::Font(14.0f));
-        g.drawText(filteredTracks.getReference(row).getFileName() + "   " + metadata[row], 12, 0, width - 24, height,
-                   juce::Justification::centredLeft, true);
+        const int barWidth = juce::jlimit(100, 180, width / 5);
+        const int barX = width - barWidth - 12;
+        const int bpmWidth = 100;
+        g.drawText(filteredTracks.getReference(row).getFileName(), 12, 0,
+                   juce::jmax(10, barX - bpmWidth - 22), height, juce::Justification::centredLeft, true);
+        g.drawText(metadata[row], barX - bpmWidth, 0, bpmWidth - 8, height,
+                   juce::Justification::centredRight, true);
+        const auto key = filteredTracks.getReference(row).getFullPathName();
+        int stage = analysisStates.contains(key) ? analysisStates[key] : 0;
+        if (readyRows[row] && stage != 2 && stage != 3) stage = 4;
+        auto bar = juce::Rectangle<float>((float)barX, 4.0f, (float)barWidth, (float)juce::jmax(10, height - 8));
+        g.setColour(juce::Colour(50, 59, 72));
+        g.fillRoundedRectangle(bar, 4.0f);
+        const float fraction = stage == 4 ? 1.0f : stage == 3 ? 0.5f : stage == 2 ? 0.25f : 0.0f;
+        if (fraction > 0)
+        {
+            g.setColour(stage == 4 ? juce::Colour(25, 145, 104) : juce::Colour(33, 111, 170));
+            g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * fraction), 4.0f);
+        }
+        g.setColour(stage == -1 ? juce::Colour(255, 140, 125) : juce::Colours::white);
+        g.setFont(juce::Font(11.0f, juce::Font::bold));
+        const juce::String label = stage == 4 ? "100%  READY" : stage == 3 ? "STEMS..." :
+            stage == 2 ? "BPM..." : stage == 1 ? "EN COLA" : stage == -1 ? "ERROR" : "0%  PENDIENTE";
+        g.drawText(label, bar.toNearestInt(), juce::Justification::centred, true);
     }
 
     void chooseMusicFolder()
@@ -710,11 +747,12 @@ private:
     void refreshMetadata()
     {
         metadata.clear();
+        readyRows.clear();
         for (auto& f : filteredTracks)
         {
             double bpm = bpmFor ? bpmFor(f) : 0.0;
-            metadata.add((bpm > 0 ? "BPM " + juce::String(bpm, 1) : juce::String("BPM --"))
-                + (libraryStemReady(f) ? "  |  STEMS READY" : "  |  PENDIENTE"));
+            metadata.add(bpm > 0 ? "BPM " + juce::String(bpm, 1) : juce::String("BPM --"));
+            readyRows.add(libraryStemReady(f));
         }
         tracks.repaint();
     }
@@ -1280,7 +1318,14 @@ public:
             if (transportA.isPlaying() || transportB.isPlaying()) {
                 status.setText("Deten ambos decks para analizar la lista.", juce::dontSendNotification); return;
             }
-            for (auto& f : files) if (f.existsAsFile()) batchQueue.addIfNotAlreadyThere(f);
+            if (!batchJob && batchQueue.isEmpty()) { batchTotal = 0; batchFinished = 0; }
+            for (auto& f : files)
+                if (f.existsAsFile() && f != batchCurrentFile && !batchQueue.contains(f))
+                {
+                    batchQueue.add(f); ++batchTotal;
+                    libraryPanel.setAnalysisState(f, 1);
+                }
+            libraryPanel.setQueueSummary(batchFinished, batchTotal);
             status.setText("Analisis de playlist en cola: " + juce::String(batchQueue.size()), juce::dontSendNotification);
         };
         addAndMakeVisible(libraryPanel);
@@ -1887,6 +1932,9 @@ private:
     MusicLibraryPanel libraryPanel;
     juce::Array<juce::File> batchQueue;
     std::shared_ptr<std::atomic<int>> batchJob;
+    juce::File batchCurrentFile;
+    int batchTotal = 0, batchFinished = 0;
+    std::shared_ptr<std::atomic<int>> batchStage;
     juce::GroupComponent deckA, deckB;
     juce::TextButton loadA{"CARGAR"};
     juce::TextButton playA{"PLAY"};
@@ -2371,9 +2419,16 @@ private:
     {
         if (batchJob && batchJob->load() != 1)
         {
+            libraryPanel.setAnalysisState(batchCurrentFile, batchJob->load() == 2 && libraryStemReady(batchCurrentFile) ? 4 : -1);
+            ++batchFinished;
+            libraryPanel.setQueueSummary(batchFinished, batchTotal);
             batchJob.reset();
+            batchStage.reset();
+            batchCurrentFile = juce::File();
             libraryPanel.updateAnalysisStatus();
         }
+        else if (batchJob && batchStage)
+            libraryPanel.setAnalysisState(batchCurrentFile, batchStage->load());
         if (!batchJob && !batchQueue.isEmpty() && !transportA.isPlaying() && !transportB.isPlaying()
             && (!stemsJobA || stemsJobA->load() != 1) && (!stemsJobB || stemsJobB->load() != 1))
         {
@@ -2382,7 +2437,10 @@ private:
             {
                 batchJob = std::make_shared<std::atomic<int>>(1);
                 auto job = batchJob;
-                trackLoader.addJob([this, file, job] {
+                batchCurrentFile = file;
+                batchStage = std::make_shared<std::atomic<int>>(2);
+                auto stage = batchStage;
+                trackLoader.addJob([this, file, job, stage] {
                     if (loadCachedTrackBpm(file) <= 0.0)
                     {
                         juce::AudioFormatManager formats;
@@ -2407,8 +2465,14 @@ private:
                         }
                     }
                     if (libraryStemReady(file)) job->store(2);
-                    else startStemsSeparationInBackground(file, job);
+                    else { stage->store(3); startStemsSeparationInBackground(file, job); }
                 });
+            }
+            else
+            {
+                libraryPanel.setAnalysisState(file, 4);
+                ++batchFinished;
+                libraryPanel.setQueueSummary(batchFinished, batchTotal);
             }
         }
         // Do not launch expensive inference while either deck is playing.
@@ -3099,7 +3163,7 @@ class DJStudioRBApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DJ Studio RB"; }
-    const juce::String getApplicationVersion() override { return "5.0.0"; }
+    const juce::String getApplicationVersion() override { return "5.1.0"; }
 
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
