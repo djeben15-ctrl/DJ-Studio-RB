@@ -519,11 +519,45 @@ private:
     }
 };
 
+// V5 library settings are persisted separately from the selected removable disk.
+static juce::File librarySettingsFile()
+{
+    return juce::File::getSpecialLocation(juce::File::userHomeDirectory)
+        .getChildFile("Library/Application Support/DJStudioRB").getChildFile("library-root.txt");
+}
+static juce::File libraryRoot()
+{
+    auto settings = librarySettingsFile();
+    auto path = settings.loadFileAsString().trim();
+    return path.isNotEmpty() ? juce::File(path) : settings.getParentDirectory();
+}
+static juce::File stemFolderFor(const juce::File& file)
+{
+    return libraryRoot().getChildFile("STEMS2").getChildFile(
+        file.getFileNameWithoutExtension() + "_" + juce::String(file.getSize()) + "_"
+        + juce::String(file.getLastModificationTime().toMilliseconds() / 1000));
+}
+static bool libraryStemReady(const juce::File& file)
+{
+    if (!file.existsAsFile()) return false;
+    auto folder = stemFolderFor(file);
+    auto manifest = juce::JSON::parse(folder.getChildFile("manifest.json").loadFileAsString());
+    return manifest.getProperty("source", juce::var()).toString() == file.getFullPathName()
+        && manifest.getProperty("status", juce::var()).toString() == "complete"
+        && manifest.getProperty("model", juce::var()).toString() == "spleeter:2stems"
+        && folder.getChildFile("vocals.wav").getSize() > 44
+        && folder.getChildFile("accompaniment.wav").getSize() > 44;
+}
+
 class MusicLibraryPanel : public juce::Component, private juce::ListBoxModel
 {
 public:
     std::function<void(int, const juce::File&)> onLoadTrack;
     std::function<void()> onClose;
+    std::function<void(const juce::Array<juce::File>&)> onAnalyze;
+    std::function<bool()> canChangeRoot;
+    std::function<double(const juce::File&)> bpmFor;
+    void updateAnalysisStatus() { refreshMetadata(); }
 
     MusicLibraryPanel()
     {
@@ -532,7 +566,17 @@ public:
         heading.setJustificationType(juce::Justification::centred);
         addAndMakeVisible(heading);
 
-        chooseFolder.setButtonText("ELEGIR CARPETA MUSICAL");
+        chooseFolder.setButtonText("IMPORTAR CARPETA");
+        rootButton.setButtonText("UBICACION");
+        saveButton.setButtonText("GUARDAR LISTA");
+        openButton.setButtonText("ABRIR LISTA");
+        analyzeButton.setButtonText("ANALIZAR LISTA");
+        for (auto* b : { &rootButton, &saveButton, &openButton, &analyzeButton }) addAndMakeVisible(b);
+        rootButton.onClick = [this] { chooseStorage(); };
+        saveButton.onClick = [this] { choosePlaylist(true); };
+        openButton.onClick = [this] { choosePlaylist(false); };
+        analyzeButton.onClick = [this] { if (onAnalyze) onAnalyze(allTracks); };
+        restorePlaylist(libraryRoot().getChildFile("last-playlist.m3u8"));
         searchLabel.setText("BUSCAR", juce::dontSendNotification);
         search.setTextToShowWhenEmpty("Nombre de canción o artista...", juce::Colours::grey);
         search.onTextChange = [this] { refreshFilteredTracks(); };
@@ -573,7 +617,11 @@ public:
         top.removeFromLeft(18);
         searchLabel.setBounds(top.removeFromLeft(75));
         search.setBounds(top);
-        area.removeFromTop(12);
+        area.removeFromTop(8);
+        auto actions = area.removeFromTop(34);
+        for (auto* b : { &rootButton, &saveButton, &openButton, &analyzeButton })
+            b->setBounds(actions.removeFromLeft(getWidth() > 800 ? 175 : 130).reduced(3, 0));
+        area.removeFromTop(8);
         info.setBounds(area.removeFromBottom(30));
         area.removeFromBottom(8);
         auto buttons = area.removeFromBottom(42);
@@ -587,11 +635,13 @@ public:
     }
 private:
     juce::Label heading, searchLabel, info;
-    juce::TextButton chooseFolder, loadA, loadB, close;
+    juce::TextButton chooseFolder, loadA, loadB, close, rootButton, saveButton, openButton, analyzeButton;
     juce::TextEditor search;
     juce::ListBox tracks;
     std::unique_ptr<juce::FileChooser> folderChooser;
     juce::Array<juce::File> allTracks, filteredTracks;
+    juce::StringArray metadata;
+    juce::File currentPlaylist;
 
     int getNumRows() override { return filteredTracks.size(); }
 
@@ -608,7 +658,7 @@ private:
         }
         g.setColour(juce::Colours::white);
         g.setFont(juce::Font(14.0f));
-        g.drawText(filteredTracks.getReference(row).getFileName(), 12, 0, width - 24, height,
+        g.drawText(filteredTracks.getReference(row).getFileName() + "   " + metadata[row], 12, 0, width - 24, height,
                    juce::Justification::centredLeft, true);
     }
 
@@ -629,7 +679,6 @@ private:
 
     void scanFolder(const juce::File& folder)
     {
-        allTracks.clear();
         juce::Array<juce::File> found;
         folder.findChildFiles(found, juce::File::findFiles, true);
         for (const auto& file : found)
@@ -637,9 +686,11 @@ private:
             const auto ext = file.getFileExtension().toLowerCase();
             if (ext == ".mp3" || ext == ".wav" || ext == ".aif" ||
                 ext == ".aiff" || ext == ".flac" || ext == ".ogg")
-                allTracks.add(file);
+                allTracks.addIfNotAlreadyThere(file);
         }
         refreshFilteredTracks();
+        persistPlaylist(libraryRoot().getChildFile("last-playlist.m3u8"));
+        if (currentPlaylist != juce::File()) persistPlaylist(currentPlaylist);
         info.setText(juce::String(allTracks.size()) + " canciones encontradas en: " +
                      folder.getFileName(), juce::dontSendNotification);
     }
@@ -651,8 +702,74 @@ private:
         for (const auto& file : allTracks)
             if (query.isEmpty() || file.getFileName().toLowerCase().contains(query))
                 filteredTracks.add(file);
+        refreshMetadata();
         tracks.updateContent();
         tracks.deselectAllRows();
+    }
+
+    void refreshMetadata()
+    {
+        metadata.clear();
+        for (auto& f : filteredTracks)
+        {
+            double bpm = bpmFor ? bpmFor(f) : 0.0;
+            metadata.add((bpm > 0 ? "BPM " + juce::String(bpm, 1) : juce::String("BPM --"))
+                + (libraryStemReady(f) ? "  |  STEMS READY" : "  |  PENDIENTE"));
+        }
+        tracks.repaint();
+    }
+    void persistPlaylist(const juce::File& destination)
+    {
+        if (!destination.getParentDirectory().isDirectory()) return;
+        juce::StringArray lines;
+        lines.add("#EXTM3U");
+        for (auto& f : allTracks) lines.add(f.getFullPathName());
+        if (!destination.replaceWithText(lines.joinIntoString("\n") + "\n"))
+            info.setText("No se pudo guardar la playlist.", juce::dontSendNotification);
+    }
+    void restorePlaylist(const juce::File& source)
+    {
+        if (!source.existsAsFile()) return;
+        allTracks.clear();
+        for (auto& line : juce::StringArray::fromLines(source.loadFileAsString()))
+            if (line.trim().isNotEmpty() && !line.startsWithChar('#'))
+                allTracks.addIfNotAlreadyThere(juce::File(line.trim()));
+        refreshFilteredTracks();
+    }
+    void chooseStorage()
+    {
+        if (canChangeRoot && !canChangeRoot()) {
+            info.setText("Deten los decks y espera el analisis antes de cambiar ubicacion.", juce::dontSendNotification); return;
+        }
+        folderChooser = std::make_unique<juce::FileChooser>("Guardar biblioteca y STEMS en", libraryRoot());
+        folderChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+            [this](const juce::FileChooser& c) {
+                auto f = c.getResult();
+                if (!f.isDirectory() || (canChangeRoot && !canChangeRoot())) return;
+                auto settings = librarySettingsFile();
+                settings.getParentDirectory().createDirectory();
+                if (!f.hasWriteAccess() || !settings.replaceWithText(f.getFullPathName())) {
+                    info.setText("No se pudo guardar la ubicacion.", juce::dontSendNotification); return;
+                }
+                currentPlaylist = juce::File();
+                persistPlaylist(f.getChildFile("last-playlist.m3u8"));
+                refreshMetadata();
+                info.setText("Biblioteca: " + f.getFullPathName(), juce::dontSendNotification);
+            });
+    }
+    void choosePlaylist(bool save)
+    {
+        folderChooser = std::make_unique<juce::FileChooser>(save ? "Guardar playlist" : "Abrir playlist",
+            libraryRoot().getChildFile("playlist.m3u8"), "*.m3u8");
+        folderChooser->launchAsync((save ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting
+                                        : juce::FileBrowserComponent::openMode) | juce::FileBrowserComponent::canSelectFiles,
+            [this, save](const juce::FileChooser& c) {
+                auto f = c.getResult();
+                if (f == juce::File()) return;
+                if (save) { currentPlaylist = f.withFileExtension(".m3u8"); persistPlaylist(currentPlaylist); }
+                else { currentPlaylist = f; restorePlaylist(f); }
+                persistPlaylist(libraryRoot().getChildFile("last-playlist.m3u8"));
+            });
     }
 
     void loadSelected(int deck)
@@ -1141,6 +1258,7 @@ public:
         libraryButton.setButtonText("BIBLIOTECA");
         libraryButton.onClick = [this]
         {
+            libraryPanel.updateAnalysisStatus();
             libraryPanel.setVisible(true);
             libraryPanel.toFront(true);
         };
@@ -1151,6 +1269,20 @@ public:
             libraryPanel.setVisible(false);
         };
         libraryPanel.onClose = [this] { libraryPanel.setVisible(false); };
+        libraryPanel.bpmFor = [this](const juce::File& f) { return loadCachedTrackBpm(f); };
+        libraryPanel.canChangeRoot = [this] {
+            return !transportA.isPlaying() && !transportB.isPlaying() && !batchJob
+                && trackLoader.getNumJobs() == 0
+                && (!stemsJobA || stemsJobA->load() != 1)
+                && (!stemsJobB || stemsJobB->load() != 1);
+        };
+        libraryPanel.onAnalyze = [this](const juce::Array<juce::File>& files) {
+            if (transportA.isPlaying() || transportB.isPlaying()) {
+                status.setText("Deten ambos decks para analizar la lista.", juce::dontSendNotification); return;
+            }
+            for (auto& f : files) if (f.existsAsFile()) batchQueue.addIfNotAlreadyThere(f);
+            status.setText("Analisis de playlist en cola: " + juce::String(batchQueue.size()), juce::dontSendNotification);
+        };
         addAndMakeVisible(libraryPanel);
         libraryPanel.setVisible(false);
 
@@ -1753,6 +1885,8 @@ private:
     juce::TextButton headphoneCueAButton{ "CUE A" }, headphoneCueBButton{ "CUE B" };
     std::atomic<bool> headphoneCueA{ false }, headphoneCueB{ false };
     MusicLibraryPanel libraryPanel;
+    juce::Array<juce::File> batchQueue;
+    std::shared_ptr<std::atomic<int>> batchJob;
     juce::GroupComponent deckA, deckB;
     juce::TextButton loadA{"CARGAR"};
     juce::TextButton playA{"PLAY"};
@@ -2235,8 +2369,50 @@ private:
 
     void timerCallback() override
     {
+        if (batchJob && batchJob->load() != 1)
+        {
+            batchJob.reset();
+            libraryPanel.updateAnalysisStatus();
+        }
+        if (!batchJob && !batchQueue.isEmpty() && !transportA.isPlaying() && !transportB.isPlaying()
+            && (!stemsJobA || stemsJobA->load() != 1) && (!stemsJobB || stemsJobB->load() != 1))
+        {
+            auto file = batchQueue.removeAndReturn(0);
+            if (!libraryStemReady(file) || loadCachedTrackBpm(file) <= 0.0)
+            {
+                batchJob = std::make_shared<std::atomic<int>>(1);
+                auto job = batchJob;
+                trackLoader.addJob([this, file, job] {
+                    if (loadCachedTrackBpm(file) <= 0.0)
+                    {
+                        juce::AudioFormatManager formats;
+                        formats.registerBasicFormats();
+                        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+                        if (reader && reader->sampleRate > 0 && reader->numChannels > 0)
+                        {
+                            const int channels = juce::jmin(2, (int)reader->numChannels);
+                            soundtouch::BPMDetect detector(channels, (int)reader->sampleRate);
+                            juce::AudioBuffer<float> block(channels, 4096);
+                            std::vector<soundtouch::SAMPLETYPE> samples(4096 * channels);
+                            for (juce::int64 pos = 0; pos < reader->lengthInSamples; pos += 4096)
+                            {
+                                int count = (int)juce::jmin<juce::int64>(4096, reader->lengthInSamples - pos);
+                                if (!reader->read(&block, 0, count, pos, true, true)) break;
+                                for (int i = 0; i < count; ++i)
+                                    for (int ch = 0; ch < channels; ++ch)
+                                        samples[i * channels + ch] = block.getSample(ch, i);
+                                detector.inputSamples(samples.data(), count);
+                            }
+                            saveCachedTrackBpm(file, detector.getBpm());
+                        }
+                    }
+                    if (libraryStemReady(file)) job->store(2);
+                    else startStemsSeparationInBackground(file, job);
+                });
+            }
+        }
         // Do not launch expensive inference while either deck is playing.
-        if (!transportA.isPlaying() && !transportB.isPlaying()
+        if (!batchJob && !transportA.isPlaying() && !transportB.isPlaying()
             && !scratchingA.load() && !scratchingB.load())
         {
             for (int deck = 0; deck < 2; ++deck)
@@ -2529,9 +2705,7 @@ private:
 
     juce::File getTrackAnalysisCacheFile(const juce::File& audioFile) const
     {
-        auto cacheDirectory = juce::File::getSpecialLocation(
-            juce::File::userHomeDirectory)
-            .getChildFile("Library/Application Support/DJStudioRB").getChildFile("TrackAnalysis");
+        auto cacheDirectory = libraryRoot().getChildFile("TrackAnalysis");
         cacheDirectory.createDirectory();
         const auto cacheKey = juce::String(audioFile.getFullPathName().hashCode());
         return cacheDirectory.getChildFile(cacheKey + ".analysis");
@@ -2568,13 +2742,14 @@ private:
         lines.add(juce::String(audioFile.getSize()));
         lines.add(juce::String(audioFile.getLastModificationTime().toMilliseconds()));
         lines.add(juce::String(bpm, 3));
-        cacheFile.replaceWithText(lines.joinIntoString("\\n"));
+        cacheFile.replaceWithText(lines.joinIntoString("\n"));
     }
 
     void startStemsSeparationInBackground(
         const juce::File& audioFile, std::shared_ptr<std::atomic<int>> jobState)
     {
         const auto sourcePath = audioFile.getFullPathName();
+        const auto cachePath = libraryRoot().getChildFile("STEMS2").getFullPathName();
         const auto pythonPath = juce::File::getSpecialLocation(
             juce::File::userHomeDirectory).getChildFile("djstems-venv/bin/python").getFullPathName();
         const auto helperPath = juce::File::getSpecialLocation(
@@ -2583,7 +2758,7 @@ private:
 
         // Separation runs outside the JUCE audio and message threads. It never
         // blocks playback, Scratch, KEY LOCK, PITCH, or the user interface.
-        std::thread([sourcePath, pythonPath, helperPath, jobState]()
+        std::thread([sourcePath, pythonPath, helperPath, jobState, cachePath]()
         {
             // One inference process at a time across both decks.
             static std::mutex separationMutex;
@@ -2604,6 +2779,8 @@ private:
             arguments.add(pythonPath);
             arguments.add(helperPath);
             arguments.add(sourcePath);
+            arguments.add("--cache-root");
+            arguments.add(cachePath);
             // Lower the priority of CPU-intensive inference on older Intel Macs.
             arguments.insert(0, "10");
             arguments.insert(0, "-n");
@@ -2630,13 +2807,7 @@ private:
         const juce::File& audioFile, std::atomic<bool>* enabledFlags,
         double* stemSampleRate = nullptr)
     {
-        const auto cacheRoot = juce::File::getSpecialLocation(
-            juce::File::userHomeDirectory)
-            .getChildFile("Library/Application Support/DJStudioRB").getChildFile("STEMS2");
-        const auto cacheName = audioFile.getFileNameWithoutExtension() + "_"
-            + juce::String(audioFile.getSize()) + "_"
-            + juce::String(audioFile.getLastModificationTime().toMilliseconds() / 1000);
-        const auto stemFolder = cacheRoot.getChildFile(cacheName);
+        const auto stemFolder = stemFolderFor(audioFile);
         const auto manifestFile = stemFolder.getChildFile("manifest.json");
         if (!manifestFile.existsAsFile())
             return nullptr;
@@ -2928,7 +3099,7 @@ class DJStudioRBApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DJ Studio RB"; }
-    const juce::String getApplicationVersion() override { return "4.3.0"; }
+    const juce::String getApplicationVersion() override { return "5.0.0"; }
 
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
