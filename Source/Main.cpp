@@ -561,13 +561,16 @@ public:
     void setAnalysisState(const juce::File& file, int stage)
     {
         if (file == juce::File()) return;
-        analysisStates.set(file.getFullPathName(), stage);
+        auto key = file.getFullPathName();
+        if (analysisStates.contains(key) && analysisStates[key] == stage) return;
+        analysisStates.set(key, stage);
         tracks.repaint();
     }
-    void setQueueSummary(int finished, int total)
+    void setQueueSummary(int finished, int total, bool waiting = false)
     {
-        info.setText("Analisis de lista: " + juce::String(finished) + " / " + juce::String(total)
-            + " canciones procesadas", juce::dontSendNotification);
+        info.setText("Analizar todo: " + juce::String(finished) + " / " + juce::String(total)
+            + " procesadas" + (waiting ? " | En cola: deten ambos decks" : finished == total && total > 0 ? " | FINALIZADO" : " | BPM + STEMS"),
+            juce::dontSendNotification);
     }
     void paint(juce::Graphics& g) override { g.fillAll(juce::Colour(18, 24, 33)); }
 
@@ -583,7 +586,8 @@ public:
         rootButton.setButtonText("UBICACION");
         saveButton.setButtonText("GUARDAR LISTA");
         openButton.setButtonText("ABRIR LISTA");
-        analyzeButton.setButtonText("ANALIZAR LISTA");
+        analyzeButton.setButtonText("ANALIZAR TODO");
+        analyzeButton.setColour(juce::TextButton::buttonColourId, juce::Colour(25, 110, 95));
         for (auto* b : { &rootButton, &saveButton, &openButton, &analyzeButton }) addAndMakeVisible(b);
         rootButton.onClick = [this] { chooseStorage(); };
         saveButton.onClick = [this] { choosePlaylist(true); };
@@ -1309,15 +1313,12 @@ public:
         libraryPanel.onClose = [this] { libraryPanel.setVisible(false); };
         libraryPanel.bpmFor = [this](const juce::File& f) { return loadCachedTrackBpm(f); };
         libraryPanel.canChangeRoot = [this] {
-            return !transportA.isPlaying() && !transportB.isPlaying() && !batchJob
+            return !transportA.isPlaying() && !transportB.isPlaying() && !batchJob && batchQueue.isEmpty()
                 && trackLoader.getNumJobs() == 0
                 && (!stemsJobA || stemsJobA->load() != 1)
                 && (!stemsJobB || stemsJobB->load() != 1);
         };
         libraryPanel.onAnalyze = [this](const juce::Array<juce::File>& files) {
-            if (transportA.isPlaying() || transportB.isPlaying()) {
-                status.setText("Deten ambos decks para analizar la lista.", juce::dontSendNotification); return;
-            }
             if (!batchJob && batchQueue.isEmpty()) { batchTotal = 0; batchFinished = 0; }
             for (auto& f : files)
                 if (f.existsAsFile() && f != batchCurrentFile && !batchQueue.contains(f))
@@ -1325,8 +1326,8 @@ public:
                     batchQueue.add(f); ++batchTotal;
                     libraryPanel.setAnalysisState(f, 1);
                 }
-            libraryPanel.setQueueSummary(batchFinished, batchTotal);
-            status.setText("Analisis de playlist en cola: " + juce::String(batchQueue.size()), juce::dontSendNotification);
+            libraryPanel.setQueueSummary(batchFinished, batchTotal, transportA.isPlaying() || transportB.isPlaying());
+            status.setText("Analizar todo: " + juce::String(batchQueue.size()) + " canciones en cola, sin cargar decks.", juce::dontSendNotification);
         };
         addAndMakeVisible(libraryPanel);
         libraryPanel.setVisible(false);
@@ -2432,6 +2433,7 @@ private:
         if (!batchJob && !batchQueue.isEmpty() && !transportA.isPlaying() && !transportB.isPlaying()
             && (!stemsJobA || stemsJobA->load() != 1) && (!stemsJobB || stemsJobB->load() != 1))
         {
+            libraryPanel.setQueueSummary(batchFinished, batchTotal);
             auto file = batchQueue.removeAndReturn(0);
             if (!libraryStemReady(file) || loadCachedTrackBpm(file) <= 0.0)
             {
@@ -3163,7 +3165,7 @@ class DJStudioRBApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DJ Studio RB"; }
-    const juce::String getApplicationVersion() override { return "5.1.0"; }
+    const juce::String getApplicationVersion() override { return "5.2.0"; }
 
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
