@@ -157,7 +157,8 @@ public:
 
     // Arm a clean, pre-buffered start. Keep the device callback silent until
     // the worker has rendered a safety block, avoiding a partial first block.
-    void armStart() { startGate.store(true, std::memory_order_release); notify(); }
+    void armStart() { startReadyPulse.store(false); startGate.store(true, std::memory_order_release); notify(); }
+    bool consumeStartReady() { return startReadyPulse.exchange(false, std::memory_order_acq_rel); }
 
     // Wake the renderer after PLAY without clearing its prepared audio queue.
     void wakeRenderer() { notify(); }
@@ -193,12 +194,14 @@ public:
         // Wait for a complete safety block so PLAY never begins with a tiny skip.
         if (startGate.load(std::memory_order_acquire))
         {
-            if (outputFifo.getNumReady() < startupReadyFrames)
+            const int requiredFrames = juce::jmin(targetBuffered, juce::jmax(startupReadyFrames, info.numSamples));
+            if (outputFifo.getNumReady() < requiredFrames)
             {
                 notify();
                 return;
             }
             startGate.store(false, std::memory_order_release);
+            startReadyPulse.store(true, std::memory_order_release);
         }
 
         const int available = juce::jmin(info.numSamples, outputFifo.getNumReady());
@@ -238,6 +241,7 @@ private:
     std::atomic<unsigned int> resetRequest{0}, resetAck{0};
     std::atomic<int> underrunCount{0};
     std::atomic<bool> startGate{false};
+    std::atomic<bool> startReadyPulse{false};
     static constexpr int startupReadyFrames = 1024;
     unsigned int lastHandledReset = 0, lastConsumedReset = 0;
     int currentMode = -1; // 0 = clean/resampled, 1 = preserve tonalidad
@@ -1453,6 +1457,19 @@ public:
         juce::AudioSourceChannelInfo blockB(&scratchB, 0, info.numSamples);
         pitchSourceA.getNextAudioBlock(blockA);
         pitchSourceB.getNextAudioBlock(blockB);
+
+        // Fade in only after each deck has a complete pre-rendered output block.
+        // This removes the start transient without delaying the other deck.
+        if (pitchSourceA.consumeStartReady())
+        {
+            jogFadingOutA = false; jogFadingInA = true;
+            jogFadeRemainingA = jogFadeLength; jogGainA = 0.0f;
+        }
+        if (pitchSourceB.consumeStartReady())
+        {
+            jogFadingOutB = false; jogFadingInB = true;
+            jogFadeRemainingB = jogFadeLength; jogGainB = 0.0f;
+        }
 
         // During a scratch gesture, render directly from the decoded track buffer.
         // This supports forward and reverse motion without repeatedly seeking the file decoder.
@@ -3190,7 +3207,7 @@ class DJStudioRBApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DJ Studio RB"; }
-    const juce::String getApplicationVersion() override { return "5.3.0"; }
+    const juce::String getApplicationVersion() override { return "5.4.0"; }
 
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
