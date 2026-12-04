@@ -155,6 +155,10 @@ public:
         notify();
     }
 
+    // Arm a clean, pre-buffered start. Keep the device callback silent until
+    // the worker has rendered a safety block, avoiding a partial first block.
+    void armStart() { startGate.store(true, std::memory_order_release); notify(); }
+
     // Wake the renderer after PLAY without clearing its prepared audio queue.
     void wakeRenderer() { notify(); }
 
@@ -183,6 +187,18 @@ public:
         {
             notify();
             return;
+        }
+
+        // Do not expose the first fragment of a new stream to the output.
+        // Wait for a complete safety block so PLAY never begins with a tiny skip.
+        if (startGate.load(std::memory_order_acquire))
+        {
+            if (outputFifo.getNumReady() < startupReadyFrames)
+            {
+                notify();
+                return;
+            }
+            startGate.store(false, std::memory_order_release);
         }
 
         const int available = juce::jmin(info.numSamples, outputFifo.getNumReady());
@@ -221,6 +237,8 @@ private:
     std::atomic<bool> preservePitch{true};
     std::atomic<unsigned int> resetRequest{0}, resetAck{0};
     std::atomic<int> underrunCount{0};
+    std::atomic<bool> startGate{false};
+    static constexpr int startupReadyFrames = 1024;
     unsigned int lastHandledReset = 0, lastConsumedReset = 0;
     int currentMode = -1; // 0 = clean/resampled, 1 = preserve tonalidad
     double appliedPercent = 0.0;
@@ -2640,6 +2658,8 @@ private:
         auto& transport = (deckNumber == 0 ? transportA : transportB);
         transport.stop();
         transport.setPosition(0.0);
+        auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
+        pitchSource.resetStream();
         auto& playButton = (deckNumber == 0 ? playA : playB);
         playButton.setButtonText("PLAY");
         status.setText(deckNumber == 0 ? "DECK A: posición inicial." :
@@ -2698,11 +2718,15 @@ private:
 
         if (transport.getLengthInSeconds() > 0.0 &&
             transport.getCurrentPosition() >= transport.getLengthInSeconds())
+        {
             transport.setPosition(0.0);
+            (deckNumber == 0 ? pitchSourceA : pitchSourceB).resetStream();
+        }
 
         // Do not reset/flush the renderer on PLAY: doing so discards prepared
         // audio and forces SoundTouch to build its first output batch again.
         auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
+        pitchSource.armStart();
         transport.start();
         pitchSource.wakeRenderer();
         playButton.setButtonText("PLAYING");
@@ -2745,6 +2769,7 @@ private:
         auto& playButton = (deckNumber == 0 ? playA : playB);
         transport.stop();
         transport.setPosition(0.0);
+        (deckNumber == 0 ? pitchSourceA : pitchSourceB).resetStream();
         playButton.setButtonText("PLAY");
         status.setText(deckNumber == 0 ? "DECK A detenido." : "DECK B detenido.",
                        juce::dontSendNotification);
@@ -3165,7 +3190,7 @@ class DJStudioRBApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DJ Studio RB"; }
-    const juce::String getApplicationVersion() override { return "5.2.0"; }
+    const juce::String getApplicationVersion() override { return "5.3.0"; }
 
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
