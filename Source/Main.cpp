@@ -2833,12 +2833,8 @@ private:
 
     void stopDeck(int deckNumber)
     {
-        auto& transport = (deckNumber == 0 ? transportA : transportB);
-        auto& playButton = (deckNumber == 0 ? playA : playB);
+        // STOP returns to the start and prepares the same silent CUE buffer.
         cueDeck(deckNumber);
-        playButton.setButtonText("PLAY");
-        status.setText(deckNumber == 0 ? "DECK A detenido." : "DECK B detenido.",
-                       juce::dontSendNotification);
     }
 
     void loadTrack(int deckNumber)
@@ -3163,6 +3159,9 @@ private:
         std::shared_ptr<juce::AudioBuffer<float>> decodedAudio,
         double sourceSampleRate, int decodedSamples, double detectedBpm)
     {
+        auto& activePitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
+        (deckNumber == 0 ? cuePrimingA : cuePrimingB).store(false, std::memory_order_release);
+        activePitchSource.holdOutputForStart(false);
         // The complete track has already been decoded into decodedAudio above.
         // Reuse that buffer for playback so MP3 decoding cannot starve the
         // SoundTouch renderer while KEY LOCK is active.
