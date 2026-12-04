@@ -1,4 +1,4 @@
-name: Build DJ Studio RB for macOS High Sierra
+name: Build DJ Studio RB V5.4 for macOS High Sierra
 
 on:
   workflow_dispatch:
