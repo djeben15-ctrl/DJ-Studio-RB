@@ -159,6 +159,12 @@ public:
     // the worker has rendered a safety block, avoiding a partial first block.
     void armStart() { startReadyPulse.store(false); startGate.store(true, std::memory_order_release); notify(); }
     bool consumeStartReady() { return startReadyPulse.exchange(false, std::memory_order_acq_rel); }
+    void holdOutputForStart(bool hold) { holdOutput.store(hold, std::memory_order_release); notify(); }
+    bool isStartPrimed() const noexcept
+    {
+        return resetAck.load(std::memory_order_acquire) == resetRequest.load(std::memory_order_acquire)
+            && outputFifo.getNumReady() >= targetBuffered;
+    }
 
     // Wake the renderer after PLAY without clearing its prepared audio queue.
     void wakeRenderer() { notify(); }
@@ -173,7 +179,8 @@ public:
         info.clearActiveBufferRegion();
         if (!transport.isPlaying())
         {
-            discardQueuedOutput();
+            if (!holdOutput.load(std::memory_order_acquire))
+                discardQueuedOutput();
             notify();
             return;
         }
@@ -185,6 +192,13 @@ public:
             lastConsumedReset = desiredReset;
         }
         if (resetAck.load() != desiredReset)
+        {
+            notify();
+            return;
+        }
+
+        // Silent CUE pre-roll: let the renderer fill the FIFO without consuming it.
+        if (holdOutput.load(std::memory_order_acquire))
         {
             notify();
             return;
@@ -242,6 +256,7 @@ private:
     std::atomic<int> underrunCount{0};
     std::atomic<bool> startGate{false};
     std::atomic<bool> startReadyPulse{false};
+    std::atomic<bool> holdOutput{false};
     static constexpr int startupReadyFrames = 1024;
     unsigned int lastHandledReset = 0, lastConsumedReset = 0;
     int currentMode = -1; // 0 = clean/resampled, 1 = preserve tonalidad
@@ -343,12 +358,9 @@ private:
         {
             if (!transport.isPlaying())
             {
-                if (currentMode != -1)
-                {
-                    currentMode = -1;
-                    if (rubberBand != nullptr) rubberBand->reset();
-                }
-                wait(5);
+                // Preserve DSP history and queued frames across pause/CUE handoff.
+                // resetStream() performs an explicit reset when required.
+                wait(2);
                 continue;
             }
 
@@ -1926,6 +1938,7 @@ private:
     // under the device callback lock on the message thread.
     std::atomic<juce::AudioBuffer<float>*> scratchAudioA{ nullptr }, scratchAudioB{ nullptr };
     std::atomic<bool> scratchingA{ false }, scratchingB{ false };
+    std::atomic<bool> cuePrimingA{ false }, cuePrimingB{ false };
     std::atomic<double> scratchPositionA{ 0.0 }, scratchPositionB{ 0.0 };
     std::atomic<double> scratchSpeedA{ 0.0 }, scratchSpeedB{ 0.0 };
     double outputSampleRate = 44100.0;
@@ -2453,6 +2466,20 @@ private:
 
     void timerCallback() override
     {
+        if (cuePrimingA.load(std::memory_order_acquire) && pitchSourceA.isStartPrimed())
+        {
+            transportA.stop();
+            cuePrimingA.store(false, std::memory_order_release);
+            playA.setButtonText("PLAY");
+            status.setText("DECK A: CUE listo. PLAY inicia desde el primer bloque.", juce::dontSendNotification);
+        }
+        if (cuePrimingB.load(std::memory_order_acquire) && pitchSourceB.isStartPrimed())
+        {
+            transportB.stop();
+            cuePrimingB.store(false, std::memory_order_release);
+            playB.setButtonText("PLAY");
+            status.setText("DECK B: CUE listo. PLAY inicia desde el primer bloque.", juce::dontSendNotification);
+        }
         if (batchJob && batchJob->load() != 1)
         {
             libraryPanel.setAnalysisState(batchCurrentFile, batchJob->load() == 2 && libraryStemReady(batchCurrentFile) ? 4 : -1);
@@ -2673,14 +2700,28 @@ private:
     void cueDeck(int deckNumber)
     {
         auto& transport = (deckNumber == 0 ? transportA : transportB);
+        auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
+        auto& playButton = (deckNumber == 0 ? playA : playB);
+        auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
+        auto* source = (deckNumber == 0 ? memorySourceA.get() : memorySourceB.get());
+        if (source == nullptr)
+        {
+            status.setText(deckNumber == 0 ? "DECK A: carga una pista antes de usar CUE."
+                                           : "DECK B: carga una pista antes de usar CUE.",
+                           juce::dontSendNotification);
+            return;
+        }
+        // Pre-render the opening audio silently so PLAY releases prepared frames.
+        pitchSource.holdOutputForStart(true);
+        priming.store(true, std::memory_order_release);
         transport.stop();
         transport.setPosition(0.0);
-        auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
         pitchSource.resetStream();
-        auto& playButton = (deckNumber == 0 ? playA : playB);
-        playButton.setButtonText("PLAY");
-        status.setText(deckNumber == 0 ? "DECK A: posición inicial." :
-                                         "DECK B: posición inicial.",
+        transport.start();
+        pitchSource.wakeRenderer();
+        playButton.setButtonText("PREPARANDO");
+        status.setText(deckNumber == 0 ? "DECK A: preparando CUE sin sonido..."
+                                       : "DECK B: preparando CUE sin sonido...",
                        juce::dontSendNotification);
     }
 
@@ -2743,8 +2784,11 @@ private:
         // Do not reset/flush the renderer on PLAY: doing so discards prepared
         // audio and forces SoundTouch to build its first output batch again.
         auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
+        auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
+        priming.store(false, std::memory_order_release);
+        pitchSource.holdOutputForStart(false);
         pitchSource.armStart();
-        transport.start();
+        if (!transport.isPlaying()) transport.start();
         pitchSource.wakeRenderer();
         playButton.setButtonText("PLAYING");
         status.setText(deckNumber == 0
@@ -2767,8 +2811,15 @@ private:
             return;
         }
 
+        auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
+        if (priming.load(std::memory_order_acquire))
+        {
+            startDeck(deckNumber);
+            return;
+        }
         if (transport.isPlaying())
         {
+            (deckNumber == 0 ? pitchSourceA : pitchSourceB).holdOutputForStart(true);
             transport.stop();
             playButton.setButtonText("PLAY");
             status.setText(deckNumber == 0 ? "DECK A en pausa." : "DECK B en pausa.",
@@ -2784,9 +2835,7 @@ private:
     {
         auto& transport = (deckNumber == 0 ? transportA : transportB);
         auto& playButton = (deckNumber == 0 ? playA : playB);
-        transport.stop();
-        transport.setPosition(0.0);
-        (deckNumber == 0 ? pitchSourceA : pitchSourceB).resetStream();
+        cueDeck(deckNumber);
         playButton.setButtonText("PLAY");
         status.setText(deckNumber == 0 ? "DECK A detenido." : "DECK B detenido.",
                        juce::dontSendNotification);
