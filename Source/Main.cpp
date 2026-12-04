@@ -1501,9 +1501,9 @@ public:
         applyFilter(scratchB, info.numSamples, static_cast<float>(filterB.getValue()), filterStateB);
 
         // Final safety gate, including EQ tails and queued pitch output.
-        if (stemMuteGateA.load() || (stemsActiveA.load() && !stemEnabledA[0].load() && !stemEnabledA[1].load()))
+        if (cuePrimingA.load(std::memory_order_acquire) || stemMuteGateA.load() || (stemsActiveA.load() && !stemEnabledA[0].load() && !stemEnabledA[1].load()))
             scratchA.clear(0, info.numSamples);
-        if (stemMuteGateB.load() || (stemsActiveB.load() && !stemEnabledB[0].load() && !stemEnabledB[1].load()))
+        if (cuePrimingB.load(std::memory_order_acquire) || stemMuteGateB.load() || (stemsActiveB.load() && !stemEnabledB[0].load() && !stemEnabledB[1].load()))
             scratchB.clear(0, info.numSamples);
 
         const float gainA = (1.0f - blend) * static_cast<float>(volumeA.getValue())
@@ -3257,7 +3257,7 @@ class DJStudioRBApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DJ Studio RB"; }
-    const juce::String getApplicationVersion() override { return "5.4.0"; }
+    const juce::String getApplicationVersion() override { return "5.5.0"; }
 
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
