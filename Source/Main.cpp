@@ -2786,9 +2786,11 @@ private:
         auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
         auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
         priming.store(false, std::memory_order_release);
-        pitchSource.holdOutputForStart(false);
         pitchSource.armStart();
         if (!transport.isPlaying()) transport.start();
+        // Keep the FIFO protected until the transport is running; otherwise
+        // the callback could see a stopped deck and discard the prepared CUE frames.
+        pitchSource.holdOutputForStart(false);
         pitchSource.wakeRenderer();
         playButton.setButtonText("PLAYING");
         status.setText(deckNumber == 0
