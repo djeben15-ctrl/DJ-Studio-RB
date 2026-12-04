@@ -61,3 +61,5 @@ jobs:
           path: dist/DJ-Studio-RB-macOS-Intel-v5-playlist-lite-test.zip
           if-no-files-found: error
           retention-days: 14
+
+# V5.4 CUE/PLAY verification build trigger
