@@ -2714,6 +2714,10 @@ private:
         // Pre-render the opening audio silently so PLAY releases prepared frames.
         pitchSource.holdOutputForStart(true);
         priming.store(true, std::memory_order_release);
+        (deckNumber == 0 ? scratchingA : scratchingB).store(false, std::memory_order_release);
+        (deckNumber == 0 ? jogSeekRequestedA : jogSeekRequestedB).store(false, std::memory_order_release);
+        (deckNumber == 0 ? jogSeekReadyA : jogSeekReadyB).store(false, std::memory_order_release);
+        (deckNumber == 0 ? jogResumeRequestA : jogResumeRequestB).store(false, std::memory_order_release);
         transport.stop();
         transport.setPosition(0.0);
         pitchSource.resetStream();
