@@ -244,7 +244,7 @@ private:
     // changes arrive late because already-rendered audio cannot be retimed.
     // Underrun counters are zero on the user's system, so prioritize control
     // responsiveness rather than adding more latency.
-    static constexpr int targetBuffered = 4096;
+    static constexpr int targetBuffered = 2048;
     juce::AudioTransportSource& transport;
     juce::ResamplingAudioSource resampler;
     std::unique_ptr<RubberBand::RubberBandStretcher> rubberBand;
@@ -2078,6 +2078,7 @@ private:
     std::atomic<bool> midiCueAReleaseRequest{ false }, midiCueBReleaseRequest{ false };
     double cuePositionA = 0.0, cuePositionB = 0.0;
     bool cuePreviewActiveA = false, cuePreviewActiveB = false;
+    bool cueReadyA = false, cueReadyB = false;
     std::atomic<int> midiJogDeltaA{ 0 }, midiJogDeltaB{ 0 };
     std::atomic<float> midiDeckBLevel{ 1.0f };
     std::atomic<bool> midiDeckBLevelRequest{ false };
@@ -2586,16 +2587,18 @@ private:
         if (cuePrimingA.load(std::memory_order_acquire) && pitchSourceA.isStartPrimed())
         {
             transportA.stop();
+            cueReadyA = true;
             cuePrimingA.store(false, std::memory_order_release);
             playA.setButtonText("PLAY");
-            status.setText("DECK A: CUE listo. PLAY inicia desde el primer bloque.", juce::dontSendNotification);
+            status.setText("DECK A: CUE listo. PLAY inicia desde el punto guardado.", juce::dontSendNotification);
         }
         if (cuePrimingB.load(std::memory_order_acquire) && pitchSourceB.isStartPrimed())
         {
             transportB.stop();
+            cueReadyB = true;
             cuePrimingB.store(false, std::memory_order_release);
             playB.setButtonText("PLAY");
-            status.setText("DECK B: CUE listo. PLAY inicia desde el primer bloque.", juce::dontSendNotification);
+            status.setText("DECK B: CUE listo. PLAY inicia desde el punto guardado.", juce::dontSendNotification);
         }
         if (batchJob && batchJob->load() != 1)
         {
@@ -2687,13 +2690,19 @@ private:
             juce::dontSendNotification);
         const double lengthA = transportA.getLengthInSeconds();
         const double lengthB = transportB.getLengthInSeconds();
-        waveformA.setPlayhead(lengthA > 0.0 ? transportA.getCurrentPosition() / lengthA : 0.0);
-        waveformB.setPlayhead(lengthB > 0.0 ? transportB.getCurrentPosition() / lengthB : 0.0);
+        const double displayPositionA = (cuePrimingA.load() || cueReadyA)
+            ? cuePositionA : transportA.getCurrentPosition();
+        const double displayPositionB = (cuePrimingB.load() || cueReadyB)
+            ? cuePositionB : transportB.getCurrentPosition();
+        waveformA.setPlayhead(lengthA > 0.0 ? displayPositionA / lengthA : 0.0);
+        waveformB.setPlayhead(lengthB > 0.0 ? displayPositionB / lengthB : 0.0);
         if (loopEnabledA && loopOutA > loopInA && transportA.isPlaying()
             && transportA.getCurrentPosition() >= loopOutA)
+            cueReadyA = false;
             transportA.setPosition(loopInA);
         if (loopEnabledB && loopOutB > loopInB && transportB.isPlaying()
             && transportB.getCurrentPosition() >= loopOutB)
+            cueReadyB = false;
             transportB.setPosition(loopInB);
 
         // Execute controller requests safely on JUCE's message thread.
@@ -2775,7 +2784,11 @@ private:
         auto& slider = (deckNumber == 0 ? seekA : seekB);
         auto& label = (deckNumber == 0 ? timeA : timeB);
         const double length = transport.getLengthInSeconds();
-        const double position = transport.getCurrentPosition();
+        const bool cueHeldAtPoint = deckNumber == 0
+            ? (cuePrimingA.load() || cueReadyA) : (cuePrimingB.load() || cueReadyB);
+        const double position = cueHeldAtPoint
+            ? (deckNumber == 0 ? cuePositionA : cuePositionB)
+            : transport.getCurrentPosition();
         auto& jogWheel = (deckNumber == 0 ? jogWheelA : jogWheelB);
         jogWheel.setPosition(length > 0.0 ? position / length : 0.0);
 
@@ -2793,6 +2806,8 @@ private:
         const double length = transport.getLengthInSeconds();
         if (length > 0.0)
         {
+            if (deckNumber == 0) cueReadyA = false;
+            else cueReadyB = false;
             const auto& slider = (deckNumber == 0 ? seekA : seekB);
             transport.setPosition(slider.getValue() * length);
         }
@@ -2812,6 +2827,8 @@ private:
 
         const double nextPosition = juce::jlimit(0.0, length,
                                                   transport.getCurrentPosition() + seconds);
+        if (deckNumber == 0) cueReadyA = false;
+        else cueReadyB = false;
         transport.setPosition(nextPosition);
         status.setText(deckNumber == 0 ? "DECK A: ajuste JOG de 0.10 segundos."
                                        : "DECK B: ajuste JOG de 0.10 segundos.",
@@ -2846,12 +2863,19 @@ private:
             return;
         }
 
-        if (previewActive)
+        if (previewActive || (deckNumber == 0 ? cuePrimingA.load() : cuePrimingB.load()))
             return;
 
-        // Momentary CUE preview: jump to the stored point and play only while
-        // the CUE control remains held. PLAY's prepared-start path avoids a
-        // second renderer reset or an MP3 decoder wake-up on the first block.
+        // Rekordbox behavior: when the deck is playing, a CUE press stops it
+        // and returns to the stored point. Only a press while stopped starts
+        // the momentary preview; releasing that press returns to the same cue.
+        if (transport.isPlaying())
+        {
+            cueDeck(deckNumber);
+            return;
+        }
+
+        // Momentary CUE preview from the stopped state.
         previewActive = true;
         pitchSource.holdOutputForStart(true);
         transport.stop();
@@ -2889,7 +2913,10 @@ private:
             return;
         }
 
-        // Return to the saved cue and silently pre-buffer audio for instant PLAY.
+        // Return to the saved cue immediately; prepare a smaller silent audio
+        // cushion in the background so the next PLAY responds faster.
+        if (deckNumber == 0) cueReadyA = false;
+        else cueReadyB = false;
         pitchSource.holdOutputForStart(true);
         priming.store(true, std::memory_order_release);
         (deckNumber == 0 ? scratchingA : scratchingB).store(false, std::memory_order_release);
@@ -2968,6 +2995,8 @@ private:
         auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
         auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
         priming.store(false, std::memory_order_release);
+        if (deckNumber == 0) cueReadyA = false;
+        else cueReadyB = false;
         pitchSource.armStart();
         if (!transport.isPlaying()) transport.start();
         // Keep the FIFO protected until the transport is running; otherwise
@@ -3363,6 +3392,7 @@ private:
         {
             cuePositionA = 0.0;
             cuePreviewActiveA = false;
+            cueReadyA = false;
             cuePrimingA.store(false, std::memory_order_release);
             transportA.stop();
             transportA.setSource(nullptr);
@@ -3393,6 +3423,7 @@ private:
         {
             cuePositionB = 0.0;
             cuePreviewActiveB = false;
+            cueReadyB = false;
             cuePrimingB.store(false, std::memory_order_release);
             transportB.stop();
             transportB.setSource(nullptr);
