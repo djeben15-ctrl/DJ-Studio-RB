@@ -2511,6 +2511,8 @@ private:
                     }
                     else
                     {
+                        if (deckNumber == 0) cueReadyA = false;
+                        else cueReadyB = false;
                         transport.setPosition(positions[i]);
                         status.setText("Saltando a HOT CUE " + juce::String(i + 1) + ".", juce::dontSendNotification);
                     }
@@ -2698,11 +2700,9 @@ private:
         waveformB.setPlayhead(lengthB > 0.0 ? displayPositionB / lengthB : 0.0);
         if (loopEnabledA && loopOutA > loopInA && transportA.isPlaying()
             && transportA.getCurrentPosition() >= loopOutA)
-            cueReadyA = false;
             transportA.setPosition(loopInA);
         if (loopEnabledB && loopOutB > loopInB && transportB.isPlaying()
             && transportB.getCurrentPosition() >= loopOutB)
-            cueReadyB = false;
             transportB.setPosition(loopInB);
 
         // Execute controller requests safely on JUCE's message thread.
