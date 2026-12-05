@@ -440,6 +440,7 @@ private:
 class VirtualJogWheel : public juce::Component
 {
 public:
+    std::function<void()> onCueClick;
     std::function<void()> onScratchStart;
     std::function<void(double, double)> onScratchMove;
     std::function<void(double)> onScratchEnd;
@@ -477,16 +478,25 @@ public:
         g.fillEllipse(marker.x - 4.0f, marker.y - 4.0f, 8.0f, 8.0f);
 
         const float hub = radius * 0.27f;
-        g.setColour(juce::Colour(37, 49, 62));
+        // The centre hub is the physical-style CUE control. The outer
+        // platter remains available for scratching and position nudging.
+        g.setColour(juce::Colour(24, 105, 105));
         g.fillEllipse(centre.x - hub, centre.y - hub, hub * 2.0f, hub * 2.0f);
-        g.setColour(juce::Colour(190, 205, 220));
-        g.drawEllipse(centre.x - hub, centre.y - hub, hub * 2.0f, hub * 2.0f, 1.5f);
-        g.setFont(juce::Font(13.0f, juce::Font::bold));
-        g.drawFittedText("DJ", getLocalBounds(), juce::Justification::centred, 1);
+        g.setColour(juce::Colour(65, 235, 215));
+        g.drawEllipse(centre.x - hub, centre.y - hub, hub * 2.0f, hub * 2.0f, 2.0f);
+        g.setFont(juce::Font(11.5f, juce::Font::bold));
+        g.drawFittedText("CUE", getLocalBounds(), juce::Justification::centred, 1);
     }
 
     void mouseDown(const juce::MouseEvent& event) override
     {
+        const auto centre = getLocalBounds().toFloat().getCentre();
+        const float hubRadius = juce::jmin(getWidth(), getHeight()) * 0.5f * 0.27f;
+        if (event.position.getDistanceFrom(centre) <= hubRadius)
+        {
+            if (onCueClick) onCueClick();
+            return;
+        }
         dragging = true;
         startAngle = angleAt(event.position);
         lastAngle = startAngle;
@@ -530,6 +540,7 @@ public:
 
     void mouseUp(const juce::MouseEvent&) override
     {
+        if (!dragging) return;
         dragging = false;
         repaint();
         if (onScratchEnd)
@@ -1795,7 +1806,8 @@ public:
         trackA.setBounds(margin + 20, deckY + 48, deckW - 164, 28);
         timeA.setBounds(margin + 20, deckY + 78, deckW - 40, 20);
         seekA.setBounds(margin + 20, deckY + 102, deckW - 40, 22);
-        // Stack CUE and PLAY to the left of the platter as in the user's layout reference.
+        // CUE is integrated into the platter hub; PLAY remains beside the platter.
+        cueA.setVisible(false);
         cueA.setBounds(centerX_A - 98, jogY + 28, 88, 36);
         playA.setBounds(centerX_A - 98, jogY + 72, 88, 36);
         jogWheelA.setBounds(centerX_A, jogY, 150, 150);
@@ -1823,7 +1835,8 @@ public:
         trackB.setBounds(deckBX + 20, deckY + 48, deckW - 164, 28);
         timeB.setBounds(deckBX + 20, deckY + 78, deckW - 40, 20);
         seekB.setBounds(deckBX + 20, deckY + 102, deckW - 40, 22);
-        // Mirror CUE/PLAY placement on Deck B.
+        // Mirror the integrated CUE platter and side PLAY control on Deck B.
+        cueB.setVisible(false);
         cueB.setBounds(centerX_B - 98, jogY + 28, 88, 36);
         playB.setBounds(centerX_B - 98, jogY + 72, 88, 36);
         jogWheelB.setBounds(centerX_B, jogY, 150, 150);
@@ -2198,6 +2211,8 @@ private:
 
         cueA.onClick = [this] { cueDeck(0); };
         cueB.onClick = [this] { cueDeck(1); };
+        jogWheelA.onCueClick = [this] { cueDeck(0); };
+        jogWheelB.onCueClick = [this] { cueDeck(1); };
 
         for (auto* button : { &headphoneCueAButton, &headphoneCueBButton })
         {
