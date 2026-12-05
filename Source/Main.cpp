@@ -440,7 +440,7 @@ private:
 class VirtualJogWheel : public juce::Component
 {
 public:
-    std::function<void()> onCueClick;
+    std::function<void(double)> onSeekChange;
     std::function<void()> onScratchStart;
     std::function<void(double, double)> onScratchMove;
     std::function<void(double)> onScratchEnd;
@@ -448,7 +448,7 @@ public:
     void setPosition(double newPosition)
     {
         position = juce::jlimit(0.0, 1.0, newPosition);
-        if (!dragging)
+        if (!dragging && !seeking)
             repaint();
     }
 
@@ -462,6 +462,26 @@ public:
         g.fillEllipse(centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f);
         g.setColour(juce::Colour(70, 83, 98));
         g.drawEllipse(centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f, 3.0f);
+
+        // Circular track-position indicator replaces the old horizontal seek bar.
+        const float progressRadius = radius * 0.94f;
+        g.setColour(juce::Colour(65, 78, 91));
+        g.drawEllipse(centre.x - progressRadius, centre.y - progressRadius,
+                      progressRadius * 2.0f, progressRadius * 2.0f, 4.0f);
+        g.setColour(juce::Colour(45, 230, 205));
+        if (position >= 0.999)
+            g.drawEllipse(centre.x - progressRadius, centre.y - progressRadius,
+                          progressRadius * 2.0f, progressRadius * 2.0f, 4.0f);
+        else if (position > 0.001)
+        {
+            juce::Path progressArc;
+            progressArc.addCentredArc(centre.x, centre.y, progressRadius, progressRadius,
+                                      0.0f, -juce::MathConstants<float>::halfPi,
+                                      -juce::MathConstants<float>::halfPi
+                                          + static_cast<float>(position * juce::MathConstants<double>::twoPi),
+                                      true);
+            g.strokePath(progressArc, juce::PathStrokeType(4.0f));
+        }
 
         for (int ring = 1; ring <= 4; ++ring)
         {
@@ -477,24 +497,25 @@ public:
         g.drawLine(centre.x, centre.y, marker.x, marker.y, 3.0f);
         g.fillEllipse(marker.x - 4.0f, marker.y - 4.0f, 8.0f, 8.0f);
 
-        const float hub = radius * 0.27f;
-        // The centre hub is the physical-style CUE control. The outer
-        // platter remains available for scratching and position nudging.
+        const float hub = radius * 0.31f;
+        // Keep the platter hub clear for the BPM readout drawn by the deck.
         g.setColour(juce::Colour(24, 105, 105));
         g.fillEllipse(centre.x - hub, centre.y - hub, hub * 2.0f, hub * 2.0f);
         g.setColour(juce::Colour(65, 235, 215));
         g.drawEllipse(centre.x - hub, centre.y - hub, hub * 2.0f, hub * 2.0f, 2.0f);
-        g.setFont(juce::Font(11.5f, juce::Font::bold));
-        g.drawFittedText("CUE", getLocalBounds(), juce::Justification::centred, 1);
     }
 
     void mouseDown(const juce::MouseEvent& event) override
     {
         const auto centre = getLocalBounds().toFloat().getCentre();
-        const float hubRadius = juce::jmin(getWidth(), getHeight()) * 0.5f * 0.27f;
-        if (event.position.getDistanceFrom(centre) <= hubRadius)
+        const float outerRadius = juce::jmin(getWidth(), getHeight()) * 0.5f;
+        if (event.position.getDistanceFrom(centre) >= outerRadius * 0.86f)
         {
-            if (onCueClick) onCueClick();
+            seeking = true;
+            dragging = false;
+            position = positionAt(event.position);
+            if (onSeekChange) onSeekChange(position);
+            repaint();
             return;
         }
         dragging = true;
@@ -508,6 +529,18 @@ public:
 
     void mouseDrag(const juce::MouseEvent& event) override
     {
+        if (seeking)
+        {
+            position = positionAt(event.position);
+            if (onSeekChange) onSeekChange(position);
+            const auto repaintNow = juce::Time::getMillisecondCounter();
+            if (repaintNow - lastRepaintTimeMs >= 33)
+            {
+                lastRepaintTimeMs = repaintNow;
+                repaint();
+            }
+            return;
+        }
         if (!dragging)
             return;
 
@@ -540,6 +573,12 @@ public:
 
     void mouseUp(const juce::MouseEvent&) override
     {
+        if (seeking)
+        {
+            seeking = false;
+            repaint();
+            return;
+        }
         if (!dragging) return;
         dragging = false;
         repaint();
@@ -553,6 +592,7 @@ private:
     double startAngle = 0.0;
     double lastAngle = 0.0;
     bool dragging = false;
+    bool seeking = false;
     double lastDragTime = 0.0;
     uint32_t lastRepaintTimeMs = 0;
 
@@ -561,6 +601,13 @@ private:
         const auto centre = getLocalBounds().toFloat().getCentre();
         return std::atan2(static_cast<double>(point.y - centre.y),
                           static_cast<double>(point.x - centre.x));
+    }
+
+    double positionAt(juce::Point<float> point) const
+    {
+        double angle = angleAt(point) + juce::MathConstants<double>::halfPi;
+        if (angle < 0.0) angle += juce::MathConstants<double>::twoPi;
+        return juce::jlimit(0.0, 1.0, angle / juce::MathConstants<double>::twoPi);
     }
 };
 
@@ -1764,6 +1811,11 @@ public:
         const int deckInner = deckW - 44;
         const int centerX_A = margin + (deckW - 150) / 2;
         const int centerX_B = deckBX + (deckW - 150) / 2;
+        // Move each platter away from its transport buttons to give the BPM
+        // readout a clean, prominent centre position.
+        const int jogOffset = 22;
+        const int jogX_A = centerX_A + jogOffset;
+        const int jogX_B = centerX_B + jogOffset;
         // Performance controls are anchored to the bottom of each deck so they
         // remain visible and centered when the macOS window is resized.
 
@@ -1805,12 +1857,12 @@ public:
 
         trackA.setBounds(margin + 20, deckY + 48, deckW - 164, 28);
         timeA.setBounds(margin + 20, deckY + 78, deckW - 40, 20);
+        seekA.setVisible(false); // seek is now controlled by the platter's outer progress ring.
         seekA.setBounds(margin + 20, deckY + 102, deckW - 40, 22);
-        // CUE is integrated into the platter hub; PLAY remains beside the platter.
-        cueA.setVisible(false);
+        cueA.setVisible(true);
         cueA.setBounds(centerX_A - 98, jogY + 28, 88, 36);
         playA.setBounds(centerX_A - 98, jogY + 72, 88, 36);
-        jogWheelA.setBounds(centerX_A, jogY, 150, 150);
+        jogWheelA.setBounds(jogX_A, jogY, 150, 150);
         pitchLabelA.setBounds(pitchX_A - 7, jogY - 42, 54, 18);
         pitchA.setBounds(pitchX_A, jogY, 36, 126);
         pitchValueA.setBounds(pitchX_A - 9, jogY + 127, 54, 18);
@@ -1818,8 +1870,9 @@ public:
         keyLockA.setBounds(margin + deckW - 130, deckY + 23, 108, 24);
         // Put the BPM readout beside the A platter for quick visual reference.
         bpmLabelA.setJustificationType(juce::Justification::centred);
-        bpmLabelA.setFont(juce::Font(13.0f, juce::Font::bold));
-        bpmLabelA.setBounds(centerX_A, jogY + 65, 150, 20);
+        bpmLabelA.setColour(juce::Label::textColourId, juce::Colour(125, 255, 232));
+        bpmLabelA.setFont(juce::Font(13.5f, juce::Font::bold));
+        bpmLabelA.setBounds(jogX_A, jogY + 65, 150, 20);
         bpmLabelA.toFront(false);
         const int loopWidthA = 252;
         const int loopStartA = margin + (deckW - loopWidthA) / 2;
@@ -1834,12 +1887,12 @@ public:
 
         trackB.setBounds(deckBX + 20, deckY + 48, deckW - 164, 28);
         timeB.setBounds(deckBX + 20, deckY + 78, deckW - 40, 20);
+        seekB.setVisible(false); // seek is now controlled by the platter's outer progress ring.
         seekB.setBounds(deckBX + 20, deckY + 102, deckW - 40, 22);
-        // Mirror the integrated CUE platter and side PLAY control on Deck B.
-        cueB.setVisible(false);
+        cueB.setVisible(true);
         cueB.setBounds(centerX_B - 98, jogY + 28, 88, 36);
         playB.setBounds(centerX_B - 98, jogY + 72, 88, 36);
-        jogWheelB.setBounds(centerX_B, jogY, 150, 150);
+        jogWheelB.setBounds(jogX_B, jogY, 150, 150);
         pitchLabelB.setBounds(pitchX_B - 7, jogY - 42, 54, 18);
         pitchB.setBounds(pitchX_B, jogY, 36, 126);
         pitchValueB.setBounds(pitchX_B - 9, jogY + 127, 54, 18);
@@ -1847,8 +1900,9 @@ public:
         keyLockB.setBounds(deckBX + deckW - 130, deckY + 23, 108, 24);
         // Put the BPM readout beside the B platter for quick visual reference.
         bpmLabelB.setJustificationType(juce::Justification::centred);
-        bpmLabelB.setFont(juce::Font(13.0f, juce::Font::bold));
-        bpmLabelB.setBounds(centerX_B, jogY + 65, 150, 20);
+        bpmLabelB.setColour(juce::Label::textColourId, juce::Colour(125, 255, 232));
+        bpmLabelB.setFont(juce::Font(13.5f, juce::Font::bold));
+        bpmLabelB.setBounds(jogX_B, jogY + 65, 150, 20);
         bpmLabelB.toFront(false);
         const int loopStartB = deckBX + (deckW - loopWidthA) / 2;
         loopInButtonB.setBounds(loopStartB, loopY, 76, 28);
@@ -2211,8 +2265,16 @@ private:
 
         cueA.onClick = [this] { cueDeck(0); };
         cueB.onClick = [this] { cueDeck(1); };
-        jogWheelA.onCueClick = [this] { cueDeck(0); };
-        jogWheelB.onCueClick = [this] { cueDeck(1); };
+        jogWheelA.onSeekChange = [this](double p)
+        {
+            const double length = transportA.getLengthInSeconds();
+            if (length > 0.0) transportA.setPosition(p * length);
+        };
+        jogWheelB.onSeekChange = [this](double p)
+        {
+            const double length = transportB.getLengthInSeconds();
+            if (length > 0.0) transportB.setPosition(p * length);
+        };
 
         for (auto* button : { &headphoneCueAButton, &headphoneCueBButton })
         {
@@ -3276,7 +3338,7 @@ class DJStudioRBApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DJ Studio RB"; }
-    const juce::String getApplicationVersion() override { return "5.5.0"; }
+    const juce::String getApplicationVersion() override { return "5.6.0"; }
 
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
