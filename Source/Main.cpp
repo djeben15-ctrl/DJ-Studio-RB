@@ -1165,6 +1165,34 @@ private:
     const juce::int64 totalSamples;
 };
 
+class MomentaryCueButton : public juce::TextButton
+{
+public:
+    using juce::TextButton::TextButton;
+    std::function<void(bool)> onPress;
+    std::function<void()> onRelease;
+
+    void mouseDown(const juce::MouseEvent& event) override
+    {
+        held = true;
+        if (onPress) onPress(event.mods.isShiftDown());
+        juce::TextButton::mouseDown(event);
+    }
+
+    void mouseUp(const juce::MouseEvent& event) override
+    {
+        juce::TextButton::mouseUp(event);
+        if (held)
+        {
+            held = false;
+            if (onRelease) onRelease();
+        }
+    }
+
+private:
+    bool held = false;
+};
+
 class DJStudioRB : public juce::AudioAppComponent, private juce::Timer, public juce::FileDragAndDropTarget, public juce::MidiInputCallback
 {
 public:
@@ -1719,13 +1747,20 @@ public:
         }
 
         // Pioneer DDJ-RB CUE buttons: Note 12, channel 1 = Deck A,
-        // channel 2 = Deck B. Trigger only on press, not release.
-        if (message.isNoteOn() && message.getNoteNumber() == 12)
+        // channel 2 = Deck B. Both press and release are required for
+        // Rekordbox-style momentary CUE preview.
+        if (message.getNoteNumber() == 12)
         {
-            if (message.getChannel() == 1)
-                midiCueARequest.store(true);
-            else if (message.getChannel() == 2)
-                midiCueBRequest.store(true);
+            if (message.isNoteOn())
+            {
+                if (message.getChannel() == 1) midiCueARequest.store(true);
+                else if (message.getChannel() == 2) midiCueBRequest.store(true);
+            }
+            else if (message.isNoteOffOrOffVelocity())
+            {
+                if (message.getChannel() == 1) midiCueAReleaseRequest.store(true);
+                else if (message.getChannel() == 2) midiCueBReleaseRequest.store(true);
+            }
         }
 
         // Pioneer DDJ-RB jog wheels send relative encoder ticks:
@@ -2040,6 +2075,9 @@ private:
     std::atomic<bool> midiPlayARequest{ false };
     std::atomic<bool> midiPlayBRequest{ false };
     std::atomic<bool> midiCueARequest{ false }, midiCueBRequest{ false };
+    std::atomic<bool> midiCueAReleaseRequest{ false }, midiCueBReleaseRequest{ false };
+    double cuePositionA = 0.0, cuePositionB = 0.0;
+    bool cuePreviewActiveA = false, cuePreviewActiveB = false;
     std::atomic<int> midiJogDeltaA{ 0 }, midiJogDeltaB{ 0 };
     std::atomic<float> midiDeckBLevel{ 1.0f };
     std::atomic<bool> midiDeckBLevelRequest{ false };
@@ -2065,8 +2103,8 @@ private:
     juce::ComboBox pitchRangeA, pitchRangeB;
     juce::ToggleButton keyLockA, keyLockB;
     double detectedBpmA = 0.0, detectedBpmB = 0.0;
-    juce::TextButton cueA{"CUE / INICIO"};
-    juce::TextButton cueB{"CUE / INICIO"};
+    MomentaryCueButton cueA{"CUE"};
+    MomentaryCueButton cueB{"CUE"};
     juce::TextButton padModesA[4], padModesB[4];
     juce::TextButton hotCuePadsA[8], hotCuePadsB[8];
     juce::TextButton loopInButtonA{"IN"}, loopOutButtonA{"OUT"}, reloopButtonA{"RELOOP"};
@@ -2263,8 +2301,10 @@ private:
         eqTitleA.setVisible(false);
         eqTitleB.setVisible(false);
 
-        cueA.onClick = [this] { cueDeck(0); };
-        cueB.onClick = [this] { cueDeck(1); };
+        cueA.onPress = [this](bool shift) { cueButtonPressed(0, shift); };
+        cueB.onPress = [this](bool shift) { cueButtonPressed(1, shift); };
+        cueA.onRelease = [this] { cueButtonReleased(0); };
+        cueB.onRelease = [this] { cueButtonReleased(1); };
         jogWheelA.onSeekChange = [this](double p)
         {
             const double length = transportA.getLengthInSeconds();
@@ -2662,9 +2702,13 @@ private:
         if (midiPlayBRequest.exchange(false))
             toggleDeckPlayback(1);
         if (midiCueARequest.exchange(false))
-            cueDeck(0);
+            cueButtonPressed(0, false);
         if (midiCueBRequest.exchange(false))
-            cueDeck(1);
+            cueButtonPressed(1, false);
+        if (midiCueAReleaseRequest.exchange(false))
+            cueButtonReleased(0);
+        if (midiCueBReleaseRequest.exchange(false))
+            cueButtonReleased(1);
         const int jogDeltaA = midiJogDeltaA.exchange(0);
         const int jogDeltaB = midiJogDeltaB.exchange(0);
         if (jogDeltaA != 0)
@@ -2774,12 +2818,68 @@ private:
                        juce::dontSendNotification);
     }
 
+    void cueButtonPressed(int deckNumber, bool setCuePoint)
+    {
+        auto& transport = (deckNumber == 0 ? transportA : transportB);
+        auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
+        auto& playButton = (deckNumber == 0 ? playA : playB);
+        auto* source = (deckNumber == 0 ? memorySourceA.get() : memorySourceB.get());
+        auto& cuePosition = (deckNumber == 0 ? cuePositionA : cuePositionB);
+        auto& previewActive = (deckNumber == 0 ? cuePreviewActiveA : cuePreviewActiveB);
+        if (source == nullptr)
+        {
+            status.setText(deckNumber == 0 ? "DECK A: carga una pista antes de usar CUE."
+                                           : "DECK B: carga una pista antes de usar CUE.",
+                           juce::dontSendNotification);
+            return;
+        }
+
+        // SHIFT + CUE stores the current playhead as the deck's main memory cue.
+        if (setCuePoint)
+        {
+            cuePosition = transport.getCurrentPosition();
+            previewActive = false;
+            cueDeck(deckNumber);
+            status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
+                + ": punto CUE guardado en " + formatTime(cuePosition) + ".",
+                juce::dontSendNotification);
+            return;
+        }
+
+        if (previewActive)
+            return;
+
+        // Momentary CUE preview: jump to the stored point and play only while
+        // the CUE control remains held. PLAY's prepared-start path avoids a
+        // second renderer reset or an MP3 decoder wake-up on the first block.
+        previewActive = true;
+        pitchSource.holdOutputForStart(true);
+        transport.stop();
+        transport.setPosition(cuePosition);
+        pitchSource.resetStream();
+        startDeck(deckNumber);
+        playButton.setButtonText("CUE PREVIEW");
+        status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
+            + ": preescucha CUE; suelta para volver al punto guardado.",
+            juce::dontSendNotification);
+    }
+
+    void cueButtonReleased(int deckNumber)
+    {
+        auto& previewActive = (deckNumber == 0 ? cuePreviewActiveA : cuePreviewActiveB);
+        if (!previewActive)
+            return;
+        previewActive = false;
+        cueDeck(deckNumber);
+    }
+
     void cueDeck(int deckNumber)
     {
         auto& transport = (deckNumber == 0 ? transportA : transportB);
         auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
         auto& playButton = (deckNumber == 0 ? playA : playB);
         auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
+        auto& cuePosition = (deckNumber == 0 ? cuePositionA : cuePositionB);
         auto* source = (deckNumber == 0 ? memorySourceA.get() : memorySourceB.get());
         if (source == nullptr)
         {
@@ -2788,7 +2888,8 @@ private:
                            juce::dontSendNotification);
             return;
         }
-        // Pre-render the opening audio silently so PLAY releases prepared frames.
+
+        // Return to the saved cue and silently pre-buffer audio for instant PLAY.
         pitchSource.holdOutputForStart(true);
         priming.store(true, std::memory_order_release);
         (deckNumber == 0 ? scratchingA : scratchingB).store(false, std::memory_order_release);
@@ -2796,14 +2897,14 @@ private:
         (deckNumber == 0 ? jogSeekReadyA : jogSeekReadyB).store(false, std::memory_order_release);
         (deckNumber == 0 ? jogResumeRequestA : jogResumeRequestB).store(false, std::memory_order_release);
         transport.stop();
-        transport.setPosition(0.0);
+        transport.setPosition(cuePosition);
         pitchSource.resetStream();
         transport.start();
         pitchSource.wakeRenderer();
         playButton.setButtonText("PREPARANDO");
-        status.setText(deckNumber == 0 ? "DECK A: preparando CUE sin sonido..."
-                                       : "DECK B: preparando CUE sin sonido...",
-                       juce::dontSendNotification);
+        status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
+            + ": CUE listo en " + formatTime(cuePosition) + ". PLAY inicia desde este punto.",
+            juce::dontSendNotification);
     }
 
     void showAudioSettings()
@@ -3260,6 +3361,9 @@ private:
 
         if (deckNumber == 0)
         {
+            cuePositionA = 0.0;
+            cuePreviewActiveA = false;
+            cuePrimingA.store(false, std::memory_order_release);
             transportA.stop();
             transportA.setSource(nullptr);
             memorySourceA.reset();
@@ -3287,6 +3391,9 @@ private:
         }
         else
         {
+            cuePositionB = 0.0;
+            cuePreviewActiveB = false;
+            cuePrimingB.store(false, std::memory_order_release);
             transportB.stop();
             transportB.setSource(nullptr);
             memorySourceB.reset();
@@ -3338,7 +3445,7 @@ class DJStudioRBApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DJ Studio RB"; }
-    const juce::String getApplicationVersion() override { return "5.6.0"; }
+    const juce::String getApplicationVersion() override { return "5.7.0"; }
 
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
