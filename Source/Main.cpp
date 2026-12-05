@@ -1756,7 +1756,7 @@ public:
                 if (message.getChannel() == 1) midiCueARequest.store(true);
                 else if (message.getChannel() == 2) midiCueBRequest.store(true);
             }
-            else if (message.isNoteOffOrOffVelocity())
+            else if (message.isNoteOff() || (message.isNoteOn() && message.getVelocity() <= 0))
             {
                 if (message.getChannel() == 1) midiCueAReleaseRequest.store(true);
                 else if (message.getChannel() == 2) midiCueBReleaseRequest.store(true);
