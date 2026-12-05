@@ -2079,6 +2079,7 @@ private:
     double cuePositionA = 0.0, cuePositionB = 0.0;
     bool cuePreviewActiveA = false, cuePreviewActiveB = false;
     bool cueReadyA = false, cueReadyB = false;
+    bool pendingPlayA = false, pendingPlayB = false;
     std::atomic<int> midiJogDeltaA{ 0 }, midiJogDeltaB{ 0 };
     std::atomic<float> midiDeckBLevel{ 1.0f };
     std::atomic<bool> midiDeckBLevelRequest{ false };
@@ -2593,6 +2594,11 @@ private:
             cuePrimingA.store(false, std::memory_order_release);
             playA.setButtonText("PLAY");
             status.setText("DECK A: CUE listo. PLAY inicia desde el punto guardado.", juce::dontSendNotification);
+            if (pendingPlayA)
+            {
+                pendingPlayA = false;
+                startDeck(0);
+            }
         }
         if (cuePrimingB.load(std::memory_order_acquire) && pitchSourceB.isStartPrimed())
         {
@@ -2601,6 +2607,11 @@ private:
             cuePrimingB.store(false, std::memory_order_release);
             playB.setButtonText("PLAY");
             status.setText("DECK B: CUE listo. PLAY inicia desde el punto guardado.", juce::dontSendNotification);
+            if (pendingPlayB)
+            {
+                pendingPlayB = false;
+                startDeck(1);
+            }
         }
         if (batchJob && batchJob->load() != 1)
         {
@@ -2705,15 +2716,17 @@ private:
             && transportB.getCurrentPosition() >= loopOutB)
             transportB.setPosition(loopInB);
 
-        // Execute controller requests safely on JUCE's message thread.
-        if (midiPlayARequest.exchange(false))
-            toggleDeckPlayback(0);
-        if (midiPlayBRequest.exchange(false))
-            toggleDeckPlayback(1);
+        // Deterministic transport arbitration: CUE press is applied before PLAY.
+        // PLAY then queues behind CUE priming or converts a held preview into
+        // normal playback. CUE release is processed last and cannot stop PLAY.
         if (midiCueARequest.exchange(false))
             cueButtonPressed(0, false);
         if (midiCueBRequest.exchange(false))
             cueButtonPressed(1, false);
+        if (midiPlayARequest.exchange(false))
+            toggleDeckPlayback(0);
+        if (midiPlayBRequest.exchange(false))
+            toggleDeckPlayback(1);
         if (midiCueAReleaseRequest.exchange(false))
             cueButtonReleased(0);
         if (midiCueBReleaseRequest.exchange(false))
@@ -2894,6 +2907,8 @@ private:
         if (!previewActive)
             return;
         previewActive = false;
+        // If PLAY already converted the held CUE preview to normal playback,
+        // this release is ignored. Otherwise return to the saved cue point.
         cueDeck(deckNumber);
     }
 
@@ -2904,6 +2919,7 @@ private:
         auto& playButton = (deckNumber == 0 ? playA : playB);
         auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
         auto& cuePosition = (deckNumber == 0 ? cuePositionA : cuePositionB);
+        auto& pendingPlay = (deckNumber == 0 ? pendingPlayA : pendingPlayB);
         auto* source = (deckNumber == 0 ? memorySourceA.get() : memorySourceB.get());
         if (source == nullptr)
         {
@@ -2913,10 +2929,19 @@ private:
             return;
         }
 
-        // Return to the saved cue immediately; prepare a smaller silent audio
-        // cushion in the background so the next PLAY responds faster.
-        if (deckNumber == 0) cueReadyA = false;
-        else cueReadyB = false;
+        // A fresh CUE command supersedes any queued PLAY request.
+        pendingPlay = false;
+        if (deckNumber == 0)
+        {
+            cueReadyA = false;
+            cuePreviewActiveA = false;
+        }
+        else
+        {
+            cueReadyB = false;
+            cuePreviewActiveB = false;
+        }
+        // Return to the saved cue and silently prepare the audio cushion.
         pitchSource.holdOutputForStart(true);
         priming.store(true, std::memory_order_release);
         (deckNumber == 0 ? scratchingA : scratchingB).store(false, std::memory_order_release);
@@ -2994,7 +3019,9 @@ private:
         // audio and forces SoundTouch to build its first output batch again.
         auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
         auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
+        auto& pendingPlay = (deckNumber == 0 ? pendingPlayA : pendingPlayB);
         priming.store(false, std::memory_order_release);
+        pendingPlay = false;
         if (deckNumber == 0) cueReadyA = false;
         else cueReadyB = false;
         pitchSource.armStart();
@@ -3025,11 +3052,35 @@ private:
         }
 
         auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
+        auto& previewActive = (deckNumber == 0 ? cuePreviewActiveA : cuePreviewActiveB);
+        auto& pendingPlay = (deckNumber == 0 ? pendingPlayA : pendingPlayB);
+
+        // Never interrupt a CUE seek/reset. Queue PLAY and launch it only
+        // after the new cue audio has been prepared and the transport stopped.
         if (priming.load(std::memory_order_acquire))
         {
-            startDeck(deckNumber);
+            pendingPlay = true;
+            status.setText(deckNumber == 0
+                ? "DECK A: PLAY en espera; CUE está preparando el punto."
+                : "DECK B: PLAY en espera; CUE está preparando el punto.",
+                juce::dontSendNotification);
             return;
         }
+
+        // PLAY while CUE preview is held converts the preview into normal
+        // playback. Do not toggle the already-running transport back to pause.
+        if (previewActive)
+        {
+            previewActive = false;
+            pendingPlay = false;
+            playButton.setButtonText("PLAYING");
+            status.setText(deckNumber == 0
+                ? "DECK A: reproducción normal desde el punto CUE."
+                : "DECK B: reproducción normal desde el punto CUE.",
+                juce::dontSendNotification);
+            return;
+        }
+
         if (transport.isPlaying())
         {
             (deckNumber == 0 ? pitchSourceA : pitchSourceB).holdOutputForStart(true);
@@ -3393,6 +3444,7 @@ private:
             cuePositionA = 0.0;
             cuePreviewActiveA = false;
             cueReadyA = false;
+            pendingPlayA = false;
             cuePrimingA.store(false, std::memory_order_release);
             transportA.stop();
             transportA.setSource(nullptr);
@@ -3424,6 +3476,7 @@ private:
             cuePositionB = 0.0;
             cuePreviewActiveB = false;
             cueReadyB = false;
+            pendingPlayB = false;
             cuePrimingB.store(false, std::memory_order_release);
             transportB.stop();
             transportB.setSource(nullptr);
