@@ -62,4 +62,4 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-# V5.4 CUE/PLAY verification build trigger
+# V5.5 platter CUE verification build trigger
