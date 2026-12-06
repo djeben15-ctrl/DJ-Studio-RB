@@ -3039,13 +3039,24 @@ private:
         if (needsAudioReset)
             pitchSource.resetStream();
 
+        const bool usePreparedCueAudio = cueReady;
+
         priming.store(false, std::memory_order_release);
         pendingPlay = false;
         cueReady = false;
-        pitchSource.armStart();
-        if (!transport.isPlaying()) transport.start();
-        // Keep the FIFO protected until the transport is running; otherwise
-        // the callback could see a stopped deck and discard the prepared CUE frames.
+
+        // CUE already rendered and parked a clean audio cushion. Do not arm the
+        // generic startup gate again: that gate can wait for another callback/
+        // renderer cycle and makes PLAY feel delayed after a successful CUE.
+        // Normal starts/resumes still use the protected start gate.
+        if (!usePreparedCueAudio)
+            pitchSource.armStart();
+
+        // Start transport before opening the output gate so the callback sees
+        // a running deck and can consume the already-prepared CUE FIFO at once.
+        if (!transport.isPlaying())
+            transport.start();
+
         pitchSource.holdOutputForStart(false);
         pitchSource.wakeRenderer();
         playButton.setButtonText("PLAYING");
