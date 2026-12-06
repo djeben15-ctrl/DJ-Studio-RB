@@ -126,6 +126,7 @@ public:
         appliedPercent = 0.0;
         appliedKeyLock = preservePitch.load();
         lastHandledReset = resetRequest.load();
+        lastConsumedReset.store(lastHandledReset, std::memory_order_release);
         resetAck.store(lastHandledReset);
         edgeFadeRemaining = 0;
         previousOutput[0] = previousOutput[1] = 0.0f;
@@ -162,7 +163,9 @@ public:
     void holdOutputForStart(bool hold) { holdOutput.store(hold, std::memory_order_release); notify(); }
     bool isStartPrimed() const noexcept
     {
-        return resetAck.load(std::memory_order_acquire) == resetRequest.load(std::memory_order_acquire)
+        const auto requested = resetRequest.load(std::memory_order_acquire);
+        return resetAck.load(std::memory_order_acquire) == requested
+            && lastConsumedReset.load(std::memory_order_acquire) == requested
             && outputFifo.getNumReady() >= targetBuffered;
     }
 
@@ -186,10 +189,10 @@ public:
         }
 
         const auto desiredReset = resetRequest.load();
-        if (desiredReset != lastConsumedReset)
+        if (desiredReset != lastConsumedReset.load(std::memory_order_acquire))
         {
             discardQueuedOutput();
-            lastConsumedReset = desiredReset;
+            lastConsumedReset.store(desiredReset, std::memory_order_release);
         }
         if (resetAck.load() != desiredReset)
         {
@@ -244,7 +247,7 @@ private:
     // changes arrive late because already-rendered audio cannot be retimed.
     // Underrun counters are zero on the user's system, so prioritize control
     // responsiveness rather than adding more latency.
-    static constexpr int targetBuffered = 2048;
+    static constexpr int targetBuffered = 1024;
     juce::AudioTransportSource& transport;
     juce::ResamplingAudioSource resampler;
     std::unique_ptr<RubberBand::RubberBandStretcher> rubberBand;
@@ -258,7 +261,8 @@ private:
     std::atomic<bool> startReadyPulse{false};
     std::atomic<bool> holdOutput{false};
     static constexpr int startupReadyFrames = 1024;
-    unsigned int lastHandledReset = 0, lastConsumedReset = 0;
+    unsigned int lastHandledReset = 0;
+    std::atomic<unsigned int> lastConsumedReset{ 0 };
     int currentMode = -1; // 0 = clean/resampled, 1 = preserve tonalidad
     double appliedPercent = 0.0;
     bool appliedKeyLock = true;
@@ -370,7 +374,11 @@ private:
                 // A CUE seek at neutral pitch does not need to flush Rubber Band:
                 // the neutral path below uses the zero-latency JUCE resampler.
                 // Only reset the time-stretcher when it was actually active.
-                if (currentMode == 1 && rubberBand != nullptr)
+                // A transport seek does not invalidate only the time-stretcher:
+                // JUCE's resampler also keeps a read-ahead cache. Flush it before
+                // rendering from the new CUE position or old audio can leak out.
+                resampler.flushBuffers();
+                if (rubberBand != nullptr)
                     rubberBand->reset();
                 currentMode = -1;
                 lastHandledReset = requestedReset;
@@ -2605,28 +2613,63 @@ private:
     {
         if (cuePrimingA.load(std::memory_order_acquire) && pitchSourceA.isStartPrimed())
         {
-            transportA.stop();
-            cueReadyA = true;
             cuePrimingA.store(false, std::memory_order_release);
-            playA.setButtonText("PLAY");
-            status.setText("DECK A: CUE listo. PLAY inicia desde el punto guardado.", juce::dontSendNotification);
             if (pendingPlayA)
             {
+                // PLAY pressed during silent CUE preparation: release the
+                // already-rendered audio without stopping/restarting transport.
                 pendingPlayA = false;
-                startDeck(0);
+                cuePreviewActiveA = false;
+                cueReadyA = false;
+                pitchSourceA.armStart();
+                pitchSourceA.holdOutputForStart(false);
+                playA.setButtonText("PLAYING");
+                status.setText("DECK A: reproducción desde el punto CUE preparado.", juce::dontSendNotification);
+            }
+            else if (cuePreviewActiveA)
+            {
+                // Momentary preview: the buffer is ready, so open the output gate.
+                cueReadyA = false;
+                pitchSourceA.armStart();
+                pitchSourceA.holdOutputForStart(false);
+                playA.setButtonText("CUE PREVIEW");
+                status.setText("DECK A: preescucha CUE activa.", juce::dontSendNotification);
+            }
+            else
+            {
+                transportA.stop();
+                cueReadyA = true;
+                playA.setButtonText("PLAY");
+                status.setText("DECK A: CUE listo. PLAY inicia sin reprocesar el audio.", juce::dontSendNotification);
             }
         }
         if (cuePrimingB.load(std::memory_order_acquire) && pitchSourceB.isStartPrimed())
         {
-            transportB.stop();
-            cueReadyB = true;
             cuePrimingB.store(false, std::memory_order_release);
-            playB.setButtonText("PLAY");
-            status.setText("DECK B: CUE listo. PLAY inicia desde el punto guardado.", juce::dontSendNotification);
             if (pendingPlayB)
             {
                 pendingPlayB = false;
-                startDeck(1);
+                cuePreviewActiveB = false;
+                cueReadyB = false;
+                pitchSourceB.armStart();
+                pitchSourceB.holdOutputForStart(false);
+                playB.setButtonText("PLAYING");
+                status.setText("DECK B: reproducción desde el punto CUE preparado.", juce::dontSendNotification);
+            }
+            else if (cuePreviewActiveB)
+            {
+                cueReadyB = false;
+                pitchSourceB.armStart();
+                pitchSourceB.holdOutputForStart(false);
+                playB.setButtonText("CUE PREVIEW");
+                status.setText("DECK B: preescucha CUE activa.", juce::dontSendNotification);
+            }
+            else
+            {
+                transportB.stop();
+                cueReadyB = true;
+                playB.setButtonText("PLAY");
+                status.setText("DECK B: CUE listo. PLAY inicia sin reprocesar el audio.", juce::dontSendNotification);
             }
         }
         if (batchJob && batchJob->load() != 1)
@@ -2896,21 +2939,21 @@ private:
             return;
         }
 
-        // Momentary CUE preview from the stopped state.
-        // Mark the seek as pending; startDeck flushes stale audio and primes
-        // the renderer only when playback is requested.
+        // Momentary CUE preview from the stopped state. Render a short audio
+        // cushion silently first, then open the output gate from the exact cue.
         previewActive = true;
+        auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
+        if (deckNumber == 0) cueReadyA = false;
+        else cueReadyB = false;
         pitchSource.holdOutputForStart(true);
-        // Seek while the deck is output-gated, then stop. Seeking first avoids
-        // waiting for a stop/restart hand-off before the playhead is moved.
-        transport.setPosition(cuePosition);
         transport.stop();
-        if (deckNumber == 0) cueReadyA = true;
-        else cueReadyB = true;
-        startDeck(deckNumber);
+        transport.setPosition(cuePosition);
+        pitchSource.resetStream();
+        priming.store(true, std::memory_order_release);
+        transport.start();
         playButton.setButtonText("CUE PREVIEW");
         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
-            + ": preescucha CUE; suelta para volver al punto guardado.",
+            + ": preparando preescucha CUE sin salida de audio.",
             juce::dontSendNotification);
     }
 
@@ -2954,22 +2997,25 @@ private:
             cueReadyB = false;
             cuePreviewActiveB = false;
         }
-        // Return to the stored cue immediately. Do not start/stop the transport
-        // to pre-render audio here: that extra render cycle made CUE feel delayed.
-        // The old FIFO is kept silent and flushed by resetStream() on the next PLAY.
+        // Return to the saved point, flush both the FIFO and resampler cache,
+        // then pre-render a small silent cushion. PLAY can use this prepared
+        // audio directly instead of waiting for another renderer reset.
         pitchSource.holdOutputForStart(true);
         priming.store(false, std::memory_order_release);
         (deckNumber == 0 ? scratchingA : scratchingB).store(false, std::memory_order_release);
         (deckNumber == 0 ? jogSeekRequestedA : jogSeekRequestedB).store(false, std::memory_order_release);
         (deckNumber == 0 ? jogSeekReadyA : jogSeekReadyB).store(false, std::memory_order_release);
         (deckNumber == 0 ? jogResumeRequestA : jogResumeRequestB).store(false, std::memory_order_release);
+        if (deckNumber == 0) cueReadyA = false;
+        else cueReadyB = false;
         transport.stop();
         transport.setPosition(cuePosition);
-        if (deckNumber == 0) cueReadyA = true;
-        else cueReadyB = true;
+        pitchSource.resetStream();
+        priming.store(true, std::memory_order_release);
+        transport.start();
         playButton.setButtonText("PLAY");
         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
-            + ": CUE instantáneo en " + formatTime(cuePosition) + ". PLAY inicia desde este punto.",
+            + ": regresando al CUE y preparando audio en silencio.",
             juce::dontSendNotification);
     }
 
@@ -3026,7 +3072,9 @@ private:
         auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
         auto& pendingPlay = (deckNumber == 0 ? pendingPlayA : pendingPlayB);
         auto& cueReady = (deckNumber == 0 ? cueReadyA : cueReadyB);
-        bool needsAudioReset = cueReady;
+        // A completed CUE prime already owns a clean FIFO at the cue point.
+        // Only normal starts/resumes without that prepared buffer need a reset.
+        bool needsAudioReset = !cueReady;
 
         if (transport.getLengthInSeconds() > 0.0 &&
             transport.getCurrentPosition() >= transport.getLengthInSeconds())
@@ -3035,9 +3083,8 @@ private:
             needsAudioReset = true;
         }
 
-        // A CUE seek is applied immediately to the transport. Flush the old
-        // renderer queue now, on PLAY, so stale frames from the previous
-        // position can never leak into the new start.
+        // Reuse the silent CUE pre-roll when available; otherwise request a
+        // fresh stream reset before starting a normal deck/resume.
         if (needsAudioReset)
             pitchSource.resetStream();
 
