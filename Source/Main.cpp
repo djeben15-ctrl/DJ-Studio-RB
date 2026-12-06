@@ -417,21 +417,11 @@ private:
 
             if (outputFifo.getNumReady() >= targetBuffered)
             {
-                // Do not park the transport merely because the FIFO contains
-                // enough frames: immediately after a seek those can still be
-                // stale frames from before CUE. First require the audio callback
-                // to acknowledge the new reset (it discards the old FIFO), then
-                // wait until the renderer has filled a fresh CUE cushion.
-                const auto activeReset = resetRequest.load(std::memory_order_acquire);
-                const bool freshCueBuffer =
-                    resetAck.load(std::memory_order_acquire) == activeReset
-                    && lastConsumedReset.load(std::memory_order_acquire) == activeReset
-                    && outputFifo.getNumReady() >= targetBuffered;
-
-                // Keep the transport running silently at the prepared CUE point.
-                // PLAY can then open the already-filled FIFO without a stop/start
-                // handoff, which previously left the deck showing PLAYING in silence.
-                // Keep the prepared FIFO parked until PLAY opens the output gate.
+                // The reset is acknowledged before the renderer can fill this
+                // FIFO (the callback discards stale frames on reset). Keep the
+                // transport running silently at the prepared CUE point and park
+                // the full FIFO until PLAY opens the output gate. This avoids a
+                // transport stop/start handoff after CUE.
                 wait(2);
                 continue;
             }
