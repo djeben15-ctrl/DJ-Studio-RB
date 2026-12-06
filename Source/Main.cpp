@@ -1756,19 +1756,28 @@ public:
         }
 
         // Pioneer DDJ-RB CUE buttons: Note 12, channel 1 = Deck A,
-        // channel 2 = Deck B. Both press and release are required for
-        // Rekordbox-style momentary CUE preview.
+        // channel 2 = Deck B. Dispatch immediately to the message thread:
+        // do not wait for the 60 Hz UI timer to poll a MIDI request flag.
         if (message.getNoteNumber() == 12)
         {
-            if (message.isNoteOn())
+            const int deck = message.getChannel() == 1 ? 0
+                           : (message.getChannel() == 2 ? 1 : -1);
+            if (deck >= 0 && message.isNoteOn())
             {
-                if (message.getChannel() == 1) midiCueARequest.store(true);
-                else if (message.getChannel() == 2) midiCueBRequest.store(true);
+                juce::Component::SafePointer<DJStudioRB> safe(this);
+                juce::MessageManager::callAsync([safe, deck]
+                {
+                    if (safe != nullptr) safe->cueButtonPressed(deck, false);
+                });
             }
-            else if (message.isNoteOff() || (message.isNoteOn() && message.getVelocity() <= 0))
+            else if (deck >= 0 && (message.isNoteOff()
+                     || (message.isNoteOn() && message.getVelocity() <= 0)))
             {
-                if (message.getChannel() == 1) midiCueAReleaseRequest.store(true);
-                else if (message.getChannel() == 2) midiCueBReleaseRequest.store(true);
+                juce::Component::SafePointer<DJStudioRB> safe(this);
+                juce::MessageManager::callAsync([safe, deck]
+                {
+                    if (safe != nullptr) safe->cueButtonReleased(deck);
+                });
             }
         }
 
@@ -2083,8 +2092,6 @@ private:
     std::atomic<int> midiMessageCount{ 0 }, midiLastStatus{ 0 }, midiLastData1{ 0 }, midiLastData2{ 0 };
     std::atomic<bool> midiPlayARequest{ false };
     std::atomic<bool> midiPlayBRequest{ false };
-    std::atomic<bool> midiCueARequest{ false }, midiCueBRequest{ false };
-    std::atomic<bool> midiCueAReleaseRequest{ false }, midiCueBReleaseRequest{ false };
     double cuePositionA = 0.0, cuePositionB = 0.0;
     bool cuePreviewActiveA = false, cuePreviewActiveB = false;
     bool cueReadyA = false, cueReadyB = false;
@@ -2728,18 +2735,10 @@ private:
         // Deterministic transport arbitration: CUE press is applied before PLAY.
         // PLAY then queues behind CUE priming or converts a held preview into
         // normal playback. CUE release is processed last and cannot stop PLAY.
-        if (midiCueARequest.exchange(false))
-            cueButtonPressed(0, false);
-        if (midiCueBRequest.exchange(false))
-            cueButtonPressed(1, false);
         if (midiPlayARequest.exchange(false))
             toggleDeckPlayback(0);
         if (midiPlayBRequest.exchange(false))
             toggleDeckPlayback(1);
-        if (midiCueAReleaseRequest.exchange(false))
-            cueButtonReleased(0);
-        if (midiCueBReleaseRequest.exchange(false))
-            cueButtonReleased(1);
         const int jogDeltaA = midiJogDeltaA.exchange(0);
         const int jogDeltaB = midiJogDeltaB.exchange(0);
         if (jogDeltaA != 0)
@@ -2902,8 +2901,10 @@ private:
         // the renderer only when playback is requested.
         previewActive = true;
         pitchSource.holdOutputForStart(true);
-        transport.stop();
+        // Seek while the deck is output-gated, then stop. Seeking first avoids
+        // waiting for a stop/restart hand-off before the playhead is moved.
         transport.setPosition(cuePosition);
+        transport.stop();
         if (deckNumber == 0) cueReadyA = true;
         else cueReadyB = true;
         startDeck(deckNumber);
