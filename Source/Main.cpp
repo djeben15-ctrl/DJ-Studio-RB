@@ -1601,6 +1601,20 @@ public:
         midAlpha = 1.0f - std::exp(-2.0f * juce::MathConstants<float>::pi * 4000.0f / static_cast<float>(sampleRate));
         scratchA.setSize(2, samplesPerBlockExpected);
         scratchB.setSize(2, samplesPerBlockExpected);
+        const int flangerCapacity = juce::jmax(512, static_cast<int>(sampleRate * 0.012) + 8);
+        const int echoCapacity = juce::jmax(2048, static_cast<int>(sampleRate * 1.5) + 8);
+        for (auto* delay : { &flangerDelayA, &flangerDelayB })
+        {
+            delay->setSize(2, flangerCapacity);
+            delay->clear();
+        }
+        for (auto* delay : { &echoDelayA, &echoDelayB })
+        {
+            delay->setSize(2, echoCapacity);
+            delay->clear();
+        }
+        flangerWriteA = flangerWriteB = echoWriteA = echoWriteB = 0;
+        flangerPhaseA = flangerPhaseB = 0.0;
     }
 
     void getNextAudioBlock(const juce::AudioSourceChannelInfo& info) override
@@ -1653,6 +1667,12 @@ public:
                          static_cast<float>(eqHighB.getValue()), lowStateB, midStateB);
         applyFilter(scratchA, info.numSamples, static_cast<float>(filterA.getValue()), filterStateA);
         applyFilter(scratchB, info.numSamples, static_cast<float>(filterB.getValue()), filterStateB);
+        applyPadEffects(scratchA, info.numSamples, flangerEnabledA.load(std::memory_order_relaxed),
+                        echoEnabledA.load(std::memory_order_relaxed), flangerDelayA, echoDelayA,
+                        flangerWriteA, echoWriteA, flangerPhaseA, echoBeatSecondsA.load(std::memory_order_relaxed));
+        applyPadEffects(scratchB, info.numSamples, flangerEnabledB.load(std::memory_order_relaxed),
+                        echoEnabledB.load(std::memory_order_relaxed), flangerDelayB, echoDelayB,
+                        flangerWriteB, echoWriteB, flangerPhaseB, echoBeatSecondsB.load(std::memory_order_relaxed));
 
         // Final safety gate, including EQ tails and queued pitch output.
         if (cuePrimingA.load(std::memory_order_acquire) || stemMuteGateA.load() || (stemsActiveA.load() && !stemEnabledA[0].load() && !stemEnabledA[1].load()))
@@ -2205,6 +2225,13 @@ private:
     float lowStateA[2] = { 0.0f, 0.0f }, midStateA[2] = { 0.0f, 0.0f };
     float lowStateB[2] = { 0.0f, 0.0f }, midStateB[2] = { 0.0f, 0.0f };
     float filterStateA[2] = { 0.0f, 0.0f }, filterStateB[2] = { 0.0f, 0.0f };
+    // Per-deck Pad FX delay lines; allocated during audio-device preparation.
+    juce::AudioBuffer<float> flangerDelayA, flangerDelayB, echoDelayA, echoDelayB;
+    int flangerWriteA = 0, flangerWriteB = 0, echoWriteA = 0, echoWriteB = 0;
+    double flangerPhaseA = 0.0, flangerPhaseB = 0.0;
+    std::atomic<bool> flangerEnabledA{ false }, flangerEnabledB{ false };
+    std::atomic<bool> echoEnabledA{ false }, echoEnabledB{ false };
+    std::atomic<float> echoBeatSecondsA{ 0.30f }, echoBeatSecondsB{ 0.30f };
 
     void renderScratchDeck(juce::AudioBuffer<float>& destination, int deckNumber, int numSamples)
     {
@@ -2309,6 +2336,60 @@ private:
                 samples[i] = amount < 0.0f ? low : samples[i] - low;
             }
             state[channel] = low;
+        }
+    }
+
+    void applyPadEffects(juce::AudioBuffer<float>& buffer, int numSamples,
+                         bool flangerOn, bool echoOn,
+                         juce::AudioBuffer<float>& flangerDelay,
+                         juce::AudioBuffer<float>& echoDelay,
+                         int& flangerWrite, int& echoWrite,
+                         double& flangerPhase, float echoBeatSeconds)
+    {
+        const int channels = juce::jmin(2, buffer.getNumChannels());
+        const int flangerLength = flangerDelay.getNumSamples();
+        const int echoLength = echoDelay.getNumSamples();
+        if (channels == 0 || flangerLength < 8 || echoLength < 8) return;
+        const double phaseStep = 2.0 * juce::MathConstants<double>::pi * 0.22
+                               / juce::jmax(1.0, outputSampleRate);
+        const int echoSamples = juce::jlimit(1, echoLength - 2,
+            static_cast<int>(juce::jmax(0.02f, echoBeatSeconds) * outputSampleRate));
+        for (int sample = 0; sample < numSamples; ++sample)
+        {
+            const float lfo = static_cast<float>(0.5 + 0.5 * std::sin(flangerPhase));
+            const int flangeSamples = juce::jlimit(1, flangerLength - 2,
+                static_cast<int>((0.0035f + 0.0035f * lfo) * outputSampleRate));
+            for (int channel = 0; channel < channels; ++channel)
+            {
+                const float input = buffer.getSample(channel, sample);
+                float stage = input;
+                if (flangerOn)
+                {
+                    const int read = (flangerWrite - flangeSamples + flangerLength) % flangerLength;
+                    const float delayed = flangerDelay.getSample(channel, read);
+                    flangerDelay.setSample(channel, flangerWrite, input + delayed * 0.22f);
+                    stage = input * 0.72f + delayed * 0.28f;
+                }
+                else flangerDelay.setSample(channel, flangerWrite, 0.0f);
+                if (echoOn)
+                {
+                    const int read = (echoWrite - echoSamples + echoLength) % echoLength;
+                    const float delayed = echoDelay.getSample(channel, read);
+                    echoDelay.setSample(channel, echoWrite, stage + delayed * 0.38f);
+                    stage = stage * 0.72f + delayed * 0.42f;
+                }
+                else
+                {
+                    const int read = (echoWrite - echoSamples + echoLength) % echoLength;
+                    echoDelay.setSample(channel, echoWrite, echoDelay.getSample(channel, read) * 0.90f);
+                }
+                buffer.setSample(channel, sample, stage);
+            }
+            if (++flangerWrite >= flangerLength) flangerWrite = 0;
+            if (++echoWrite >= echoLength) echoWrite = 0;
+            flangerPhase += phaseStep;
+            if (flangerPhase >= 2.0 * juce::MathConstants<double>::pi)
+                flangerPhase -= 2.0 * juce::MathConstants<double>::pi;
         }
     }
 
@@ -2501,6 +2582,11 @@ private:
                 {
                     for (int j = 0; j < 4; ++j) modes[j].setToggleState(j == i, juce::dontSendNotification);
                     (deckNumber == 0 ? activePadModeA : activePadModeB) = i;
+                    if (i != 1)
+                    {
+                        if (deckNumber == 0) { flangerEnabledA.store(false); echoEnabledA.store(false); }
+                        else { flangerEnabledB.store(false); echoEnabledB.store(false); }
+                    }
                     if (i == 2)
                     {
                         for (int pad = 0; pad < 8; ++pad)
@@ -2508,6 +2594,7 @@ private:
                             const juce::String stemNames[] = {
                                 "VOCALS", "INST", "", "", "", "", "", ""
                             };
+                            pads[pad].setClickingTogglesState(false);
                             pads[pad].setButtonText(stemNames[pad]);
                             pads[pad].setEnabled(pad < 2);
                             pads[pad].setToggleState(pad < 2
@@ -2522,9 +2609,11 @@ private:
                     {
                         for (int pad = 0; pad < 8; ++pad)
                         {
-                            pads[pad].setButtonText(juce::String(pad + 1));
-                            pads[pad].setEnabled(true);
+                            pads[pad].setClickingTogglesState(i == 1 && pad >= 6);
                             pads[pad].setToggleState(false, juce::dontSendNotification);
+                            pads[pad].setEnabled(i != 1 || pad >= 6);
+                            pads[pad].setButtonText(i == 1 && pad == 6 ? "FLANGER"
+                                : (i == 1 && pad == 7 ? "ECHO" : juce::String(pad + 1)));
                         }
                         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
                             + ": modo " + modes[i].getButtonText() + ".", juce::dontSendNotification);
@@ -2563,9 +2652,23 @@ private:
                             juce::dontSendNotification);
                         return;
                     }
+                    if (activeMode == 1)
+                    {
+                        if (i < 6) return;
+                        const bool enabled = pads[i].getToggleState();
+                        if (deckNumber == 0)
+                            (i == 6 ? flangerEnabledA : echoEnabledA).store(enabled, std::memory_order_release);
+                        else
+                            (i == 6 ? flangerEnabledB : echoEnabledB).store(enabled, std::memory_order_release);
+                        status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
+                            + (i == 6 ? (enabled ? ": FLANGER activado." : ": FLANGER desactivado.")
+                                      : (enabled ? ": ECHO activado." : ": ECHO desactivado.")),
+                            juce::dontSendNotification);
+                        return;
+                    }
                     if (activeMode != 0)
                     {
-                        status.setText("PAD FX1 y SAMPLER: mapeo funcional pendiente.",
+                        status.setText("Selecciona HOT CUE, PAD FX1 o STEMS para usar estos pads.",
                                        juce::dontSendNotification);
                         return;
                     }
@@ -3509,6 +3612,7 @@ private:
             stemsActiveA.store(stemsReady); stemMuteGateA.store(false); pitchSourceA.resetStream();
             trackA.setText(file.getFileName(), juce::dontSendNotification);
             detectedBpmA = detectedBpm;
+            if (detectedBpmA > 0.0) echoBeatSecondsA.store(static_cast<float>(30.0 / detectedBpmA));
             bpmLabelA.setText(detectedBpmA > 0.0
                 ? "BPM: " + juce::String(detectedBpmA, 1) + "  |  ACTUAL: " +
                     juce::String(detectedBpmA * (1.0 - pitchA.getValue() / 100.0), 1)
@@ -3540,6 +3644,7 @@ private:
             stemsActiveB.store(stemsReady); stemMuteGateB.store(false); pitchSourceB.resetStream();
             trackB.setText(file.getFileName(), juce::dontSendNotification);
             detectedBpmB = detectedBpm;
+            if (detectedBpmB > 0.0) echoBeatSecondsB.store(static_cast<float>(30.0 / detectedBpmB));
             bpmLabelB.setText(detectedBpmB > 0.0
                 ? "BPM: " + juce::String(detectedBpmB, 1) + "  |  ACTUAL: " +
                     juce::String(detectedBpmB * (1.0 - pitchB.getValue() / 100.0), 1)
