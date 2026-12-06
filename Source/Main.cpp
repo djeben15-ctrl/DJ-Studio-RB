@@ -2898,11 +2898,14 @@ private:
         }
 
         // Momentary CUE preview from the stopped state.
+        // Mark the seek as pending; startDeck flushes stale audio and primes
+        // the renderer only when playback is requested.
         previewActive = true;
         pitchSource.holdOutputForStart(true);
         transport.stop();
         transport.setPosition(cuePosition);
-        pitchSource.resetStream();
+        if (deckNumber == 0) cueReadyA = true;
+        else cueReadyB = true;
         startDeck(deckNumber);
         playButton.setButtonText("CUE PREVIEW");
         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
@@ -2950,21 +2953,22 @@ private:
             cueReadyB = false;
             cuePreviewActiveB = false;
         }
-        // Return to the saved cue and silently prepare the audio cushion.
+        // Return to the stored cue immediately. Do not start/stop the transport
+        // to pre-render audio here: that extra render cycle made CUE feel delayed.
+        // The old FIFO is kept silent and flushed by resetStream() on the next PLAY.
         pitchSource.holdOutputForStart(true);
-        priming.store(true, std::memory_order_release);
+        priming.store(false, std::memory_order_release);
         (deckNumber == 0 ? scratchingA : scratchingB).store(false, std::memory_order_release);
         (deckNumber == 0 ? jogSeekRequestedA : jogSeekRequestedB).store(false, std::memory_order_release);
         (deckNumber == 0 ? jogSeekReadyA : jogSeekReadyB).store(false, std::memory_order_release);
         (deckNumber == 0 ? jogResumeRequestA : jogResumeRequestB).store(false, std::memory_order_release);
         transport.stop();
         transport.setPosition(cuePosition);
-        pitchSource.resetStream();
-        transport.start();
-        pitchSource.wakeRenderer();
-        playButton.setButtonText("PREPARANDO");
+        if (deckNumber == 0) cueReadyA = true;
+        else cueReadyB = true;
+        playButton.setButtonText("PLAY");
         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
-            + ": CUE listo en " + formatTime(cuePosition) + ". PLAY inicia desde este punto.",
+            + ": CUE instantáneo en " + formatTime(cuePosition) + ". PLAY inicia desde este punto.",
             juce::dontSendNotification);
     }
 
@@ -3017,22 +3021,28 @@ private:
             return;
         }
 
+        auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
+        auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
+        auto& pendingPlay = (deckNumber == 0 ? pendingPlayA : pendingPlayB);
+        auto& cueReady = (deckNumber == 0 ? cueReadyA : cueReadyB);
+        bool needsAudioReset = cueReady;
+
         if (transport.getLengthInSeconds() > 0.0 &&
             transport.getCurrentPosition() >= transport.getLengthInSeconds())
         {
             transport.setPosition(0.0);
-            (deckNumber == 0 ? pitchSourceA : pitchSourceB).resetStream();
+            needsAudioReset = true;
         }
 
-        // Do not reset/flush the renderer on PLAY: doing so discards prepared
-        // audio and forces SoundTouch to build its first output batch again.
-        auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
-        auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
-        auto& pendingPlay = (deckNumber == 0 ? pendingPlayA : pendingPlayB);
+        // A CUE seek is applied immediately to the transport. Flush the old
+        // renderer queue now, on PLAY, so stale frames from the previous
+        // position can never leak into the new start.
+        if (needsAudioReset)
+            pitchSource.resetStream();
+
         priming.store(false, std::memory_order_release);
         pendingPlay = false;
-        if (deckNumber == 0) cueReadyA = false;
-        else cueReadyB = false;
+        cueReady = false;
         pitchSource.armStart();
         if (!transport.isPlaying()) transport.start();
         // Keep the FIFO protected until the transport is running; otherwise
