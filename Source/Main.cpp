@@ -367,7 +367,11 @@ private:
             const auto requestedReset = resetRequest.load();
             if (requestedReset != lastHandledReset)
             {
-                if (rubberBand != nullptr) rubberBand->reset();
+                // A CUE seek at neutral pitch does not need to flush Rubber Band:
+                // the neutral path below uses the zero-latency JUCE resampler.
+                // Only reset the time-stretcher when it was actually active.
+                if (currentMode == 1 && rubberBand != nullptr)
+                    rubberBand->reset();
                 currentMode = -1;
                 lastHandledReset = requestedReset;
                 resetAck.store(requestedReset);
@@ -387,9 +391,13 @@ private:
             // its startup latency, which can be heard as a cut/click.
             // SoundTouch at 0% is the prepared neutral state; tempo changes
             // then happen inside the same continuous processing path.
-            const int mode = locked ? 1 : 0;
+            // At 0% pitch, KEY LOCK has nothing to correct. Bypass Rubber Band
+            // entirely so CUE can seek and refill its short audio cushion using
+            // the lightweight resampler instead of waiting for time-stretch startup.
+            const int mode = (locked && std::abs(pitch) >= 0.01) ? 1 : 0;
             if (currentMode != mode)
             {
+                const int previousMode = currentMode;
                 currentMode = mode;
                 edgeFadeRemaining = fadeLength;
                 if (mode == 1)
@@ -404,7 +412,9 @@ private:
                 }
                 else
                 {
-                    if (rubberBand != nullptr) rubberBand->reset();
+                    // Reset the stretcher only when leaving its active mode.
+                    if (previousMode == 1 && rubberBand != nullptr)
+                        rubberBand->reset();
                     resampler.setResamplingRatio(1.0 + pitch / 100.0);
                 }
                 appliedPercent = pitch;
@@ -1452,8 +1462,7 @@ public:
         addAndMakeVisible(libraryPanel);
         libraryPanel.setVisible(false);
 
-        // A 30 Hz UI refresh reduces message-thread load on older Intel Macs.
-        // Poll scratch handoff frequently so the deck resumes with minimal latency.
+        // Poll CUE priming at 60 Hz so the deck returns from the cue seek promptly.
         startTimerHz(60);
     }
 
@@ -3529,7 +3538,7 @@ class DJStudioRBApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "DJ Studio RB"; }
-    const juce::String getApplicationVersion() override { return "5.8.0"; }
+    const juce::String getApplicationVersion() override { return "5.9.0"; }
 
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
