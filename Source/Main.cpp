@@ -410,11 +410,24 @@ private:
 
             if (outputFifo.getNumReady() >= targetBuffered)
             {
-                // Once the silent CUE cushion is ready, park the transport at
-                // the prepared boundary. holdOutput keeps the FIFO intact until
-                // PLAY releases it.
-                if (stopAfterCuePrime.exchange(false, std::memory_order_acq_rel))
-                    transport.stop();
+                // Do not park the transport merely because the FIFO contains
+                // enough frames: immediately after a seek those can still be
+                // stale frames from before CUE. First require the audio callback
+                // to acknowledge the new reset (it discards the old FIFO), then
+                // wait until the renderer has filled a fresh CUE cushion.
+                const auto activeReset = resetRequest.load(std::memory_order_acquire);
+                const bool freshCueBuffer =
+                    resetAck.load(std::memory_order_acquire) == activeReset
+                    && lastConsumedReset.load(std::memory_order_acquire) == activeReset
+                    && outputFifo.getNumReady() >= targetBuffered;
+
+                if (stopAfterCuePrime.load(std::memory_order_acquire) && freshCueBuffer)
+                {
+                    if (stopAfterCuePrime.exchange(false, std::memory_order_acq_rel))
+                        transport.stop();
+                }
+
+                // Keep the prepared FIFO parked until PLAY opens the output gate.
                 wait(2);
                 continue;
             }
