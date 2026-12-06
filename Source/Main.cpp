@@ -1668,11 +1668,13 @@ public:
         applyFilter(scratchA, info.numSamples, static_cast<float>(filterA.getValue()), filterStateA);
         applyFilter(scratchB, info.numSamples, static_cast<float>(filterB.getValue()), filterStateB);
         applyPadEffects(scratchA, info.numSamples, flangerEnabledA.load(std::memory_order_relaxed),
-                        echoEnabledA.load(std::memory_order_relaxed), flangerDelayA, echoDelayA,
-                        flangerWriteA, echoWriteA, flangerPhaseA, echoBeatSecondsA.load(std::memory_order_relaxed));
+                        echoTriggerA.exchange(false, std::memory_order_acq_rel), echoOutActiveA, echoOutFinishedA,
+                        flangerDelayA, echoDelayA, flangerWriteA, echoWriteA, flangerPhaseA,
+                        echoBeatSecondsA.load(std::memory_order_relaxed));
         applyPadEffects(scratchB, info.numSamples, flangerEnabledB.load(std::memory_order_relaxed),
-                        echoEnabledB.load(std::memory_order_relaxed), flangerDelayB, echoDelayB,
-                        flangerWriteB, echoWriteB, flangerPhaseB, echoBeatSecondsB.load(std::memory_order_relaxed));
+                        echoTriggerB.exchange(false, std::memory_order_acq_rel), echoOutActiveB, echoOutFinishedB,
+                        flangerDelayB, echoDelayB, flangerWriteB, echoWriteB, flangerPhaseB,
+                        echoBeatSecondsB.load(std::memory_order_relaxed));
 
         // Final safety gate, including EQ tails and queued pitch output.
         if (cuePrimingA.load(std::memory_order_acquire) || stemMuteGateA.load() || (stemsActiveA.load() && !stemEnabledA[0].load() && !stemEnabledA[1].load()))
@@ -2230,7 +2232,10 @@ private:
     int flangerWriteA = 0, flangerWriteB = 0, echoWriteA = 0, echoWriteB = 0;
     double flangerPhaseA = 0.0, flangerPhaseB = 0.0;
     std::atomic<bool> flangerEnabledA{ false }, flangerEnabledB{ false };
-    std::atomic<bool> echoEnabledA{ false }, echoEnabledB{ false };
+    std::atomic<bool> echoTriggerA{ false }, echoTriggerB{ false };
+    std::atomic<bool> echoOutFinishedA{ false }, echoOutFinishedB{ false };
+    // These active flags are owned exclusively by the audio callback.
+    bool echoOutActiveA = false, echoOutActiveB = false;
     std::atomic<float> echoBeatSecondsA{ 0.30f }, echoBeatSecondsB{ 0.30f };
 
     void renderScratchDeck(juce::AudioBuffer<float>& destination, int deckNumber, int numSamples)
@@ -2340,7 +2345,8 @@ private:
     }
 
     void applyPadEffects(juce::AudioBuffer<float>& buffer, int numSamples,
-                         bool flangerOn, bool echoOn,
+                         bool flangerOn, bool echoTrigger,
+                         bool& echoOutActive, std::atomic<bool>& echoOutFinished,
                          juce::AudioBuffer<float>& flangerDelay,
                          juce::AudioBuffer<float>& echoDelay,
                          int& flangerWrite, int& echoWrite,
@@ -2350,10 +2356,14 @@ private:
         const int flangerLength = flangerDelay.getNumSamples();
         const int echoLength = echoDelay.getNumSamples();
         if (channels == 0 || flangerLength < 8 || echoLength < 8) return;
+        if (echoTrigger && !echoOutActive)
+            echoOutActive = true;
+
         const double phaseStep = 2.0 * juce::MathConstants<double>::pi * 0.22
                                / juce::jmax(1.0, outputSampleRate);
         const int echoSamples = juce::jlimit(1, echoLength - 2,
             static_cast<int>(juce::jmax(0.02f, echoBeatSeconds) * outputSampleRate));
+        float echoPeak = 0.0f;
         for (int sample = 0; sample < numSamples; ++sample)
         {
             const float lfo = static_cast<float>(0.5 + 0.5 * std::sin(flangerPhase));
@@ -2371,17 +2381,21 @@ private:
                     stage = input * 0.72f + delayed * 0.28f;
                 }
                 else flangerDelay.setSample(channel, flangerWrite, 0.0f);
-                if (echoOn)
+
+                // Keep a rolling pre-delay buffer while idle. On PAD 8, the dry
+                // signal is cut and only the captured audio repeats at half-beat
+                // intervals, with feedback fading naturally to silence.
+                const int echoRead = (echoWrite - echoSamples + echoLength) % echoLength;
+                const float delayed = echoDelay.getSample(channel, echoRead);
+                if (echoOutActive)
                 {
-                    const int read = (echoWrite - echoSamples + echoLength) % echoLength;
-                    const float delayed = echoDelay.getSample(channel, read);
-                    echoDelay.setSample(channel, echoWrite, stage + delayed * 0.38f);
-                    stage = stage * 0.72f + delayed * 0.42f;
+                    stage = delayed * 0.86f;
+                    echoDelay.setSample(channel, echoWrite, delayed * 0.58f);
+                    echoPeak = juce::jmax(echoPeak, std::abs(stage));
                 }
                 else
                 {
-                    const int read = (echoWrite - echoSamples + echoLength) % echoLength;
-                    echoDelay.setSample(channel, echoWrite, echoDelay.getSample(channel, read) * 0.90f);
+                    echoDelay.setSample(channel, echoWrite, stage);
                 }
                 buffer.setSample(channel, sample, stage);
             }
@@ -2390,6 +2404,13 @@ private:
             flangerPhase += phaseStep;
             if (flangerPhase >= 2.0 * juce::MathConstants<double>::pi)
                 flangerPhase -= 2.0 * juce::MathConstants<double>::pi;
+        }
+
+        // Stop the deck only after the echo tail has fallen below the noise floor.
+        if (echoOutActive && echoPeak < 0.0008f)
+        {
+            echoOutActive = false;
+            echoOutFinished.store(true, std::memory_order_release);
         }
     }
 
@@ -2609,7 +2630,8 @@ private:
                     {
                         for (int pad = 0; pad < 8; ++pad)
                         {
-                            pads[pad].setClickingTogglesState(i == 1 && pad >= 6);
+                            // FLANGER stays latched; ECHO is a one-shot Echo Out trigger.
+                            pads[pad].setClickingTogglesState(i == 1 && pad == 6);
                             pads[pad].setToggleState(false, juce::dontSendNotification);
                             pads[pad].setEnabled(i != 1 || pad >= 6);
                             pads[pad].setButtonText(i == 1 && pad == 6 ? "FLANGER"
@@ -2655,15 +2677,33 @@ private:
                     if (activeMode == 1)
                     {
                         if (i < 6) return;
-                        const bool enabled = pads[i].getToggleState();
-                        if (deckNumber == 0)
-                            (i == 6 ? flangerEnabledA : echoEnabledA).store(enabled, std::memory_order_release);
+                        if (i == 6)
+                        {
+                            const bool enabled = pads[i].getToggleState();
+                            (deckNumber == 0 ? flangerEnabledA : flangerEnabledB).store(enabled, std::memory_order_release);
+                            status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
+                                + (enabled ? ": FLANGER activado." : ": FLANGER desactivado."),
+                                juce::dontSendNotification);
+                        }
                         else
-                            (i == 6 ? flangerEnabledB : echoEnabledB).store(enabled, std::memory_order_release);
-                        status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
-                            + (i == 6 ? (enabled ? ": FLANGER activado." : ": FLANGER desactivado.")
-                                      : (enabled ? ": ECHO activado." : ": ECHO desactivado.")),
-                            juce::dontSendNotification);
+                        {
+                            // Echo Out is momentary: cut the dry deck, play its
+                            // pre-buffered beat-synced repeats, then stop transport.
+                            if (deckNumber == 0)
+                            {
+                                echoOutFinishedA.store(false, std::memory_order_release);
+                                echoTriggerA.store(true, std::memory_order_release);
+                            }
+                            else
+                            {
+                                echoOutFinishedB.store(false, std::memory_order_release);
+                                echoTriggerB.store(true, std::memory_order_release);
+                            }
+                            pads[i].setToggleState(false, juce::dontSendNotification);
+                            status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
+                                + ": ECHO OUT activado; la música terminará con sus repeticiones.",
+                                juce::dontSendNotification);
+                        }
                         return;
                     }
                     if (activeMode != 0)
@@ -2795,6 +2835,18 @@ private:
                 playB.setButtonText("PLAY");
                 status.setText("DECK B: CUE listo. PLAY inicia desde el punto guardado.", juce::dontSendNotification);
             }
+        }
+        if (echoOutFinishedA.exchange(false, std::memory_order_acq_rel))
+        {
+            transportA.stop();
+            playA.setButtonText("PLAY");
+            status.setText("DECK A: Echo Out finalizado.", juce::dontSendNotification);
+        }
+        if (echoOutFinishedB.exchange(false, std::memory_order_acq_rel))
+        {
+            transportB.stop();
+            playB.setButtonText("PLAY");
+            status.setText("DECK B: Echo Out finalizado.", juce::dontSendNotification);
         }
         if (batchJob && batchJob->load() != 1)
         {
