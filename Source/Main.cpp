@@ -162,6 +162,7 @@ public:
     {
         requestedCuePosition.store(juce::jmax(0.0, position), std::memory_order_release);
         cueSeekRequested.store(true, std::memory_order_release);
+        cueSeekInFlight.store(true, std::memory_order_release);
         notify();
     }
 
@@ -175,13 +176,16 @@ public:
         // CUE has already primed a complete output block. Do not leave a stale
         // generic start gate armed from an earlier PLAY when releasing that block.
         startGate.store(false, std::memory_order_release);
-        startReadyPulse.store(false, std::memory_order_release);
+        // Restore the mixer gain on the first prepared audio block.
+        startReadyPulse.store(true, std::memory_order_release);
         notify();
     }
     bool isStartPrimed() const noexcept
     {
         const auto requested = resetRequest.load(std::memory_order_acquire);
-        return resetAck.load(std::memory_order_acquire) == requested
+        return !cueSeekInFlight.load(std::memory_order_acquire)
+            && !cueSeekRequested.load(std::memory_order_acquire)
+            && resetAck.load(std::memory_order_acquire) == requested
             && lastConsumedReset.load(std::memory_order_acquire) == requested
             && outputFifo.getNumReady() >= targetBuffered;
     }
@@ -278,6 +282,7 @@ private:
     std::atomic<bool> startReadyPulse{false};
     std::atomic<bool> holdOutput{false};
     std::atomic<bool> cueSeekRequested{false};
+    std::atomic<bool> cueSeekInFlight{false};
     std::atomic<double> requestedCuePosition{0.0};
     static constexpr int startupReadyFrames = 1024;
     unsigned int lastHandledReset = 0;
@@ -384,10 +389,13 @@ private:
             // it here prevents the entire DJ interface from freezing on CUE.
             if (cueSeekRequested.exchange(false, std::memory_order_acq_rel))
             {
-                transport.stop();
+                // The output is already muted. Never call stop() from the
+                // renderer: JUCE stop waits for a subsequent transport read,
+                // which this very thread must perform.
                 transport.setPosition(requestedCuePosition.load(std::memory_order_acquire));
                 resetRequest.fetch_add(1, std::memory_order_acq_rel);
-                transport.start();
+                if (!transport.isPlaying()) transport.start();
+                cueSeekInFlight.store(false, std::memory_order_release);
             }
 
             if (!transport.isPlaying())
@@ -408,11 +416,19 @@ private:
                 // JUCE's resampler also keeps a read-ahead cache. Flush it before
                 // rendering from the new CUE position or old audio can leak out.
                 resampler.flushBuffers();
-                if (rubberBand != nullptr)
+                if (currentMode == 1 && rubberBand != nullptr)
                     rubberBand->reset();
+                previousOutput[0] = previousOutput[1] = 0.0f;
                 currentMode = -1;
                 lastHandledReset = requestedReset;
                 resetAck.store(requestedReset);
+            }
+
+            // Do not render new samples until the consumer has discarded old ones.
+            if (lastConsumedReset.load(std::memory_order_acquire) != requestedReset)
+            {
+                wait(1);
+                continue;
             }
 
             if (outputFifo.getNumReady() >= targetBuffered)
