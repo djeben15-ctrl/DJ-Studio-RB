@@ -2605,8 +2605,16 @@ private:
                     (deckNumber == 0 ? activePadModeA : activePadModeB) = i;
                     if (i != 1)
                     {
-                        if (deckNumber == 0) { flangerEnabledA.store(false); echoEnabledA.store(false); }
-                        else { flangerEnabledB.store(false); echoEnabledB.store(false); }
+                        if (deckNumber == 0)
+                        {
+                            flangerEnabledA.store(false, std::memory_order_release);
+                            echoTriggerA.store(false, std::memory_order_release);
+                        }
+                        else
+                        {
+                            flangerEnabledB.store(false, std::memory_order_release);
+                            echoTriggerB.store(false, std::memory_order_release);
+                        }
                     }
                     if (i == 2)
                     {
