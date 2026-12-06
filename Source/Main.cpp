@@ -149,10 +149,20 @@ public:
         notify();
     }
 
-    // Call after a track load, cue, jump, loop or jog seek.
+    // Call after a track load, jump, loop or jog seek.
     void resetStream()
     {
         resetRequest.fetch_add(1);
+        notify();
+    }
+
+    // Queue CUE transport operations for this deck's worker thread. The UI
+    // thread only posts an atomic request and never waits for AudioTransportSource.
+    void requestCueSeek(double position)
+    {
+        requestedCuePosition.store(juce::jmax(0.0, position), std::memory_order_release);
+        stopAfterCuePrime.store(true, std::memory_order_release);
+        cueSeekRequested.store(true, std::memory_order_release);
         notify();
     }
 
@@ -260,6 +270,8 @@ private:
     std::atomic<bool> startGate{false};
     std::atomic<bool> startReadyPulse{false};
     std::atomic<bool> holdOutput{false};
+    std::atomic<bool> cueSeekRequested{false}, stopAfterCuePrime{false};
+    std::atomic<double> requestedCuePosition{0.0};
     static constexpr int startupReadyFrames = 1024;
     unsigned int lastHandledReset = 0;
     std::atomic<unsigned int> lastConsumedReset{ 0 };
@@ -360,6 +372,17 @@ private:
     {
         while (!threadShouldExit())
         {
+            // Perform stop/seek/start away from the message thread. Some audio
+            // backends briefly serialize setPosition() with their callback; doing
+            // it here prevents the entire DJ interface from freezing on CUE.
+            if (cueSeekRequested.exchange(false, std::memory_order_acq_rel))
+            {
+                transport.stop();
+                transport.setPosition(requestedCuePosition.load(std::memory_order_acquire));
+                resetRequest.fetch_add(1, std::memory_order_acq_rel);
+                transport.start();
+            }
+
             if (!transport.isPlaying())
             {
                 // Preserve DSP history and queued frames across pause/CUE handoff.
@@ -387,6 +410,11 @@ private:
 
             if (outputFifo.getNumReady() >= targetBuffered)
             {
+                // Once the silent CUE cushion is ready, park the transport at
+                // the prepared boundary. holdOutput keeps the FIFO intact until
+                // PLAY releases it.
+                if (stopAfterCuePrime.exchange(false, std::memory_order_acq_rel))
+                    transport.stop();
                 wait(2);
                 continue;
             }
@@ -2616,15 +2644,11 @@ private:
             if (pendingPlayA)
             {
                 pendingPlayA = false;
-                cueReadyA = false;
-                pitchSourceA.armStart();
-                pitchSourceA.holdOutputForStart(false);
-                playA.setButtonText("PLAYING");
-                status.setText("DECK A: reproducción desde el punto CUE.", juce::dontSendNotification);
+                cueReadyA = true;
+                startDeck(0);
             }
             else
             {
-                transportA.stop();
                 cueReadyA = true;
                 playA.setButtonText("PLAY");
                 status.setText("DECK A: CUE listo. PLAY inicia desde el punto guardado.", juce::dontSendNotification);
@@ -2636,15 +2660,11 @@ private:
             if (pendingPlayB)
             {
                 pendingPlayB = false;
-                cueReadyB = false;
-                pitchSourceB.armStart();
-                pitchSourceB.holdOutputForStart(false);
-                playB.setButtonText("PLAYING");
-                status.setText("DECK B: reproducción desde el punto CUE.", juce::dontSendNotification);
+                cueReadyB = true;
+                startDeck(1);
             }
             else
             {
-                transportB.stop();
                 cueReadyB = true;
                 playB.setButtonText("PLAY");
                 status.setText("DECK B: CUE listo. PLAY inicia desde el punto guardado.", juce::dontSendNotification);
@@ -2913,7 +2933,6 @@ private:
 
     void cueDeck(int deckNumber)
     {
-        auto& transport = (deckNumber == 0 ? transportA : transportB);
         auto& pitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
         auto& playButton = (deckNumber == 0 ? playA : playB);
         auto& priming = (deckNumber == 0 ? cuePrimingA : cuePrimingB);
@@ -2934,25 +2953,20 @@ private:
             cueReadyA = false;
         else
             cueReadyB = false;
-        // Return to the saved point, flush both the FIFO and resampler cache,
-        // then pre-render a small silent cushion. PLAY can use this prepared
-        // audio directly instead of waiting for another renderer reset.
+        // The UI thread only mutes output and posts the seek. The renderer
+        // worker performs stop/setPosition/start and prepares the audio cushion.
         pitchSource.holdOutputForStart(true);
-        priming.store(false, std::memory_order_release);
+        priming.store(true, std::memory_order_release);
         (deckNumber == 0 ? scratchingA : scratchingB).store(false, std::memory_order_release);
         (deckNumber == 0 ? jogSeekRequestedA : jogSeekRequestedB).store(false, std::memory_order_release);
         (deckNumber == 0 ? jogSeekReadyA : jogSeekReadyB).store(false, std::memory_order_release);
         (deckNumber == 0 ? jogResumeRequestA : jogResumeRequestB).store(false, std::memory_order_release);
         if (deckNumber == 0) cueReadyA = false;
         else cueReadyB = false;
-        transport.stop();
-        transport.setPosition(cuePosition);
-        pitchSource.resetStream();
-        priming.store(true, std::memory_order_release);
-        transport.start();
+        pitchSource.requestCueSeek(cuePosition);
         playButton.setButtonText("PLAY");
         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
-            + ": regresando al CUE y preparando audio en silencio.",
+            + ": retorno CUE en segundo plano.",
             juce::dontSendNotification);
     }
 
