@@ -161,7 +161,6 @@ public:
     void requestCueSeek(double position)
     {
         requestedCuePosition.store(juce::jmax(0.0, position), std::memory_order_release);
-        stopAfterCuePrime.store(true, std::memory_order_release);
         cueSeekRequested.store(true, std::memory_order_release);
         notify();
     }
@@ -171,6 +170,14 @@ public:
     void armStart() { startReadyPulse.store(false); startGate.store(true, std::memory_order_release); notify(); }
     bool consumeStartReady() { return startReadyPulse.exchange(false, std::memory_order_acq_rel); }
     void holdOutputForStart(bool hold) { holdOutput.store(hold, std::memory_order_release); notify(); }
+    void releasePreparedCueGate()
+    {
+        // CUE has already primed a complete output block. Do not leave a stale
+        // generic start gate armed from an earlier PLAY when releasing that block.
+        startGate.store(false, std::memory_order_release);
+        startReadyPulse.store(false, std::memory_order_release);
+        notify();
+    }
     bool isStartPrimed() const noexcept
     {
         const auto requested = resetRequest.load(std::memory_order_acquire);
@@ -270,7 +277,7 @@ private:
     std::atomic<bool> startGate{false};
     std::atomic<bool> startReadyPulse{false};
     std::atomic<bool> holdOutput{false};
-    std::atomic<bool> cueSeekRequested{false}, stopAfterCuePrime{false};
+    std::atomic<bool> cueSeekRequested{false};
     std::atomic<double> requestedCuePosition{0.0};
     static constexpr int startupReadyFrames = 1024;
     unsigned int lastHandledReset = 0;
@@ -421,12 +428,9 @@ private:
                     && lastConsumedReset.load(std::memory_order_acquire) == activeReset
                     && outputFifo.getNumReady() >= targetBuffered;
 
-                if (stopAfterCuePrime.load(std::memory_order_acquire) && freshCueBuffer)
-                {
-                    if (stopAfterCuePrime.exchange(false, std::memory_order_acq_rel))
-                        transport.stop();
-                }
-
+                // Keep the transport running silently at the prepared CUE point.
+                // PLAY can then open the already-filled FIFO without a stop/start
+                // handoff, which previously left the deck showing PLAYING in silence.
                 // Keep the prepared FIFO parked until PLAY opens the output gate.
                 wait(2);
                 continue;
@@ -3058,11 +3062,12 @@ private:
         pendingPlay = false;
         cueReady = false;
 
-        // CUE already rendered and parked a clean audio cushion. Do not arm the
-        // generic startup gate again: that gate can wait for another callback/
-        // renderer cycle and makes PLAY feel delayed after a successful CUE.
+        // CUE already rendered a clean audio cushion. Release it directly:
+        // there is no second startup gate or extra buffer wait after CUE.
         // Normal starts/resumes still use the protected start gate.
-        if (!usePreparedCueAudio)
+        if (usePreparedCueAudio)
+            pitchSource.releasePreparedCueGate();
+        else
             pitchSource.armStart();
 
         // Start transport before opening the output gate so the callback sees
@@ -3104,6 +3109,16 @@ private:
                 ? "DECK A: PLAY en espera del punto CUE."
                 : "DECK B: PLAY en espera del punto CUE.",
                 juce::dontSendNotification);
+            return;
+        }
+
+        // A primed CUE intentionally keeps the transport running silently so
+        // its audio FIFO remains warm. Treat PLAY as opening that prepared deck,
+        // not as a pause command merely because JUCE reports isPlaying().
+        const bool cueReady = (deckNumber == 0 ? cueReadyA : cueReadyB);
+        if (cueReady)
+        {
+            startDeck(deckNumber);
             return;
         }
 
