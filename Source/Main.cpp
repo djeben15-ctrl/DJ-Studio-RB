@@ -715,6 +715,7 @@ class MusicLibraryPanel : public juce::Component, private juce::ListBoxModel
 public:
     std::function<void(int, const juce::File&)> onLoadTrack;
     std::function<void()> onClose;
+    std::function<void()> onMidiSettings;
     std::function<void(const juce::Array<juce::File>&)> onAnalyze;
     std::function<bool()> canChangeRoot;
     std::function<double(const juce::File&)> bpmFor;
@@ -749,7 +750,10 @@ public:
         openButton.setButtonText("ABRIR LISTA");
         analyzeButton.setButtonText("ANALIZAR TODO");
         analyzeButton.setColour(juce::TextButton::buttonColourId, juce::Colour(25, 110, 95));
-        for (auto* b : { &rootButton, &saveButton, &openButton, &analyzeButton }) addAndMakeVisible(b);
+        midiSettingsButton.setButtonText("CONFIG. MIDI");
+        midiSettingsButton.setColour(juce::TextButton::buttonColourId, juce::Colour(38, 91, 135));
+        for (auto* b : { &rootButton, &saveButton, &openButton, &analyzeButton, &midiSettingsButton }) addAndMakeVisible(b);
+        midiSettingsButton.onClick = [this] { if (onMidiSettings) onMidiSettings(); };
         rootButton.onClick = [this] { chooseStorage(); };
         saveButton.onClick = [this] { choosePlaylist(true); };
         openButton.onClick = [this] { choosePlaylist(false); };
@@ -797,8 +801,9 @@ public:
         search.setBounds(top);
         area.removeFromTop(8);
         auto actions = area.removeFromTop(34);
-        for (auto* b : { &rootButton, &saveButton, &openButton, &analyzeButton })
-            b->setBounds(actions.removeFromLeft(getWidth() > 800 ? 175 : 130).reduced(3, 0));
+        const int actionWidth = juce::jmax(92, actions.getWidth() / 5);
+        for (auto* b : { &rootButton, &saveButton, &openButton, &analyzeButton, &midiSettingsButton })
+            b->setBounds(actions.removeFromLeft(actionWidth).reduced(3, 0));
         area.removeFromTop(8);
         info.setBounds(area.removeFromBottom(30));
         area.removeFromBottom(8);
@@ -813,7 +818,7 @@ public:
     }
 private:
     juce::Label heading, searchLabel, info;
-    juce::TextButton chooseFolder, loadA, loadB, close, rootButton, saveButton, openButton, analyzeButton;
+    juce::TextButton chooseFolder, loadA, loadB, close, rootButton, saveButton, openButton, analyzeButton, midiSettingsButton;
     juce::TextEditor search;
     juce::ListBox tracks;
     std::unique_ptr<juce::FileChooser> folderChooser;
@@ -1557,6 +1562,20 @@ public:
             libraryPanel.setVisible(false);
         };
         libraryPanel.onClose = [this] { libraryPanel.setVisible(false); };
+        libraryPanel.onMidiSettings = [this]
+        {
+            const juce::String device = midiDeviceBox.getSelectedId() > 0
+                ? midiDeviceBox.getText() : juce::String("Ningún controlador seleccionado");
+            const juce::String signal = "Última señal MIDI: "
+                + juce::String(midiLastStatus.load()) + " / "
+                + juce::String(midiLastData1.load()) + " / "
+                + juce::String(midiLastData2.load());
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon,
+                "CONFIGURACIÓN MIDI",
+                "Controlador: " + device + "\n" + signal
+                + "\n\nSiguiente etapa: MIDI Learn para asignar y guardar cada control físico.",
+                "CERRAR");
+        };
         libraryPanel.bpmFor = [this](const juce::File& f) { return loadCachedTrackBpm(f); };
         libraryPanel.canChangeRoot = [this] {
             return !transportA.isPlaying() && !transportB.isPlaying() && !batchJob && batchQueue.isEmpty()
