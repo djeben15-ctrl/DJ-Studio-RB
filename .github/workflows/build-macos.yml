@@ -3,7 +3,7 @@ name: Build DJ Studio RB V5.4 for macOS High Sierra
 on:
   workflow_dispatch:
   push:
-    branches: ['fix/v5-playlists-lite']
+    branches: ['fix/v5-playlists-lite', 'feature/waveform-auto-loop-markers']
     paths:
       - 'CMakeLists.txt'
       - 'Source/**'
