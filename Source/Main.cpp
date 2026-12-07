@@ -2254,7 +2254,10 @@ public:
             else if(action.startsWith("HIGH ")) slider=b?&eqHighB:&eqHighA;
             else if(action.startsWith("FILTER ")) slider=b?&filterB:&filterA;
             else if(action.startsWith("PITCH ")) slider=b?&pitchB:&pitchA;
-            if(slider) slider->setValue(slider->getMinimum()+(slider->getMaximum()-slider->getMinimum())*value/127.0,juce::sendNotificationSync);
+            // DDJ-RB TEMPO: top sends minimum, bottom sends maximum.
+            // Internal pitch is inverted (displayed tempo = -slider value).
+            const int mappedValue = action.startsWith("PITCH ") ? 127 - value : value;
+            if(slider) slider->setValue(slider->getMinimum()+(slider->getMaximum()-slider->getMinimum())*mappedValue/127.0,juce::sendNotificationSync);
         }
     }
 
