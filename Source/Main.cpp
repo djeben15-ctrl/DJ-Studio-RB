@@ -2161,12 +2161,10 @@ public:
             const int value = message.getControllerValue();
             const bool deckA = (statusByte == 176);
             const bool deckB = (statusByte == 177);
-            if ((deckA || deckB) && (controller == 34 || (deckA && controller == 36)))
+            if ((deckA || deckB) && (controller == 34 || controller == 36))
             {
-                if (value == 65)
-                    (deckA ? midiJogDeltaA : midiJogDeltaB).fetch_add(1);
-                else if (value == 63)
-                    (deckA ? midiJogDeltaA : midiJogDeltaB).fetch_sub(1);
+                if (value > 0 && value != 64)
+                    (deckA ? midiJogDeltaA : midiJogDeltaB).fetch_add(value - 64);
             }
         }
 
@@ -3566,9 +3564,15 @@ private:
         const bool playing = transport.isPlaying() && !(deck == 0 ? cuePrimingA.load() || cueReadyA : cuePrimingB.load() || cueReadyB);
         const double previous = bend;
         if (!playing) { bend = 0.0; if (delta != 0 && transport.getLengthInSeconds() > 0.0) { nudgeDeck(deck, delta * 0.025); source.resetStream(); } }
-        else if (delta != 0) { bend = juce::jlimit(-6.0, 6.0, delta * 1.5); until = now + 160.0; }
+        else if (delta != 0) { bend = juce::jlimit(-12.0, 12.0, delta > 0 ? 5.0 + delta * 1.5 : -5.0 + delta * 1.5); until = now + 350.0; }
         else if (now >= until) bend = 0.0;
-        if (previous != bend) source.setPitchPercent(base + bend, locked);
+        if (previous != bend)
+        {
+            source.setPitchPercent(base + bend, locked);
+            auto& label = deck == 0 ? bpmLabelA : bpmLabelB;
+            const double bpm = deck == 0 ? detectedBpmA : detectedBpmB;
+            if (bpm > 0.0) label.setText("BPM: " + juce::String(bpm, 1) + " | ACTUAL: " + juce::String(bpm * (1.0 + juce::jlimit(-16.0,16.0,base+bend)/100.0),1) + (bend != 0.0 ? " | BEND" : ""), juce::dontSendNotification);
+        }
     }
 
     void nudgeDeck(int deckNumber, double seconds)
