@@ -1324,12 +1324,88 @@ private:
     bool held = false;
 };
 
+class MidiMappingPanel : public juce::Component
+{
+public:
+    std::function<void(const juce::String&)> onLearn;
+
+    MidiMappingPanel()
+    {
+        setSize(520, 250);
+        title.setText("MIDI MAPPING - PIONEER DDJ-RB", juce::dontSendNotification);
+        title.setFont(juce::Font(20.0f, juce::Font::bold));
+        title.setJustificationType(juce::Justification::centred);
+        addAndMakeVisible(title);
+
+        action.addItem("PLAY A", 1);
+        action.addItem("PLAY B", 2);
+        action.addItem("CUE A", 3);
+        action.addItem("CUE B", 4);
+        action.addItem("AUTO + A", 5);
+        action.addItem("AUTO - A", 6);
+        action.addItem("AUTO LOOP A", 7);
+        action.addItem("AUTO + B", 8);
+        action.addItem("AUTO - B", 9);
+        action.addItem("AUTO LOOP B", 10);
+        action.addItem("FLANGER A", 11);
+        action.addItem("ECHO A", 12);
+        action.addItem("FLANGER B", 13);
+        action.addItem("ECHO B", 14);
+        action.addItem("HEADPHONE CUE A", 15);
+        action.addItem("HEADPHONE CUE B", 16);
+        action.setSelectedId(1);
+        addAndMakeVisible(action);
+
+        instruction.setText("1. Selecciona una función.  2. Pulsa APRENDER.  3. Presiona el control físico.",
+                            juce::dontSendNotification);
+        instruction.setJustificationType(juce::Justification::centred);
+        instruction.setColour(juce::Label::textColourId, juce::Colour(190, 205, 220));
+        addAndMakeVisible(instruction);
+
+        learn.setButtonText("APRENDER MIDI");
+        learn.setColour(juce::TextButton::buttonColourId, juce::Colour(25, 125, 110));
+        addAndMakeVisible(learn);
+        learn.onClick = [this]
+        {
+            if (onLearn && action.getSelectedId() > 0)
+                onLearn(action.getText());
+            instruction.setText("ESPERANDO CONTROLADOR... presiona ahora el botón o pad físico.",
+                                juce::dontSendNotification);
+        };
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(juce::Colour(18, 24, 33));
+        g.setColour(juce::Colour(48, 65, 82));
+        g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8.0f), 10.0f, 1.5f);
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(22);
+        title.setBounds(area.removeFromTop(42));
+        area.removeFromTop(18);
+        action.setBounds(area.removeFromTop(34).reduced(35, 0));
+        area.removeFromTop(14);
+        instruction.setBounds(area.removeFromTop(48));
+        area.removeFromTop(8);
+        learn.setBounds(area.removeFromTop(38).reduced(110, 0));
+    }
+
+private:
+    juce::Label title, instruction;
+    juce::ComboBox action;
+    juce::TextButton learn;
+};
+
 class DJStudioRB : public juce::AudioAppComponent, private juce::Timer, public juce::FileDragAndDropTarget, public juce::MidiInputCallback
 {
 public:
     DJStudioRB()
     {
         formatManager.registerBasicFormats();
+        loadMidiBindings();
 
         setSize(1280, 820);
         setAudioChannels(0, 4);
@@ -1564,17 +1640,23 @@ public:
         libraryPanel.onClose = [this] { libraryPanel.setVisible(false); };
         libraryPanel.onMidiSettings = [this]
         {
-            const juce::String device = midiDeviceBox.getSelectedId() > 0
-                ? midiDeviceBox.getText() : juce::String("Ningún controlador seleccionado");
-            const juce::String signal = "Última señal MIDI: "
-                + juce::String(midiLastStatus.load()) + " / "
-                + juce::String(midiLastData1.load()) + " / "
-                + juce::String(midiLastData2.load());
-            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon,
-                "CONFIGURACIÓN MIDI",
-                "Controlador: " + device + "\n" + signal
-                + "\n\nSiguiente etapa: MIDI Learn para asignar y guardar cada control físico.",
-                "CERRAR");
+            juce::DialogWindow::LaunchOptions options;
+            auto* panel = new MidiMappingPanel();
+            panel->onLearn = [this](const juce::String& action)
+            {
+                const juce::ScopedLock lock(midiMappingLock);
+                midiLearnAction = action;
+                midiLearnArmed.store(true, std::memory_order_release);
+                status.setText("MIDI LEARN: presiona ahora el control para " + action + ".",
+                               juce::dontSendNotification);
+            };
+            options.content.setOwned(panel);
+            options.dialogTitle = "Configuración MIDI - Pioneer DDJ-RB";
+            options.dialogBackgroundColour = juce::Colour(18, 24, 33);
+            options.escapeKeyTriggersCloseButton = true;
+            options.useNativeTitleBar = true;
+            options.resizable = false;
+            options.launchAsync();
         };
         libraryPanel.bpmFor = [this](const juce::File& f) { return loadCachedTrackBpm(f); };
         libraryPanel.canChangeRoot = [this] {
@@ -1897,9 +1979,46 @@ public:
     void handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& message) override
     {
         midiMessageCount.fetch_add(1);
-        midiLastStatus.store(message.getRawDataSize() > 0 ? message.getRawData()[0] : 0);
-        midiLastData1.store(message.getRawDataSize() > 1 ? message.getRawData()[1] : 0);
-        midiLastData2.store(message.getRawDataSize() > 2 ? message.getRawData()[2] : 0);
+        const int rawStatus = message.getRawDataSize() > 0 ? message.getRawData()[0] : 0;
+        const int rawData1 = message.getRawDataSize() > 1 ? message.getRawData()[1] : 0;
+        const int rawData2 = message.getRawDataSize() > 2 ? message.getRawData()[2] : 0;
+        midiLastStatus.store(rawStatus);
+        midiLastData1.store(rawData1);
+        midiLastData2.store(rawData2);
+
+        if (midiLearnArmed.exchange(false, std::memory_order_acq_rel))
+        {
+            pendingMidiLearnStatus.store(rawStatus);
+            pendingMidiLearnData1.store(rawData1);
+            pendingMidiLearnIsController.store(message.isController());
+            pendingMidiLearnCapture.store(true, std::memory_order_release);
+            return;
+        }
+
+        juce::String mappedAction;
+        {
+            const juce::ScopedLock lock(midiMappingLock);
+            for (const auto& binding : midiBindings)
+            {
+                if (binding.status == rawStatus && binding.data1 == rawData1
+                    && binding.isController == message.isController()
+                    && ((message.isNoteOn() && message.getVelocity() > 0)
+                        || (message.isController() && message.getControllerValue() > 0)))
+                {
+                    mappedAction = binding.action;
+                    break;
+                }
+            }
+        }
+        if (mappedAction.isNotEmpty())
+        {
+            juce::Component::SafePointer<DJStudioRB> safe(this);
+            juce::MessageManager::callAsync([safe, mappedAction]
+            {
+                if (safe != nullptr) safe->dispatchMappedMidiAction(mappedAction);
+            });
+            return;
+        }
 
         // Pioneer DDJ-RB: Deck A PLAY sends Note 11 on channel 1.
         // Queue the action for the message thread; never touch UI/audio
@@ -1966,6 +2085,74 @@ public:
             midiDeckBLevel.store(static_cast<float>(message.getControllerValue()) / 127.0f);
             midiDeckBLevelRequest.store(true);
         }
+    }
+
+    struct MidiBinding
+    {
+        juce::String action;
+        int status = 0;
+        int data1 = 0;
+        bool isController = false;
+    };
+
+    juce::File midiMappingFile() const
+    {
+        auto folder = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                          .getChildFile("DJStudioRB");
+        folder.createDirectory();
+        return folder.getChildFile("midi-mapping.txt");
+    }
+
+    void saveMidiBindings()
+    {
+        juce::String content;
+        const juce::ScopedLock lock(midiMappingLock);
+        for (const auto& binding : midiBindings)
+            content += binding.action + "|" + juce::String(binding.status) + "|"
+                + juce::String(binding.data1) + "|" + (binding.isController ? "CC" : "NOTE") + "\n";
+        midiMappingFile().replaceWithText(content);
+    }
+
+    void loadMidiBindings()
+    {
+        const auto file = midiMappingFile();
+        if (!file.existsAsFile()) return;
+        juce::StringArray rows;
+        rows.addLines(file.loadFileAsString());
+        const juce::ScopedLock lock(midiMappingLock);
+        midiBindings.clear();
+        for (const auto& row : rows)
+        {
+            juce::StringArray fields;
+            fields.addTokens(row, "|", "");
+            if (fields.size() != 4) continue;
+            MidiBinding binding;
+            binding.action = fields[0];
+            binding.status = fields[1].getIntValue();
+            binding.data1 = fields[2].getIntValue();
+            binding.isController = fields[3] == "CC";
+            midiBindings.add(binding);
+        }
+    }
+
+    void dispatchMappedMidiAction(const juce::String& action)
+    {
+        if (action == "PLAY A") toggleDeckPlayback(0);
+        else if (action == "PLAY B") toggleDeckPlayback(1);
+        else if (action == "CUE A") cueButtonPressed(0, false);
+        else if (action == "CUE B") cueButtonPressed(1, false);
+        else if (action == "AUTO + A") { if (activePadModeA != 1) padModesA[1].triggerClick(); hotCuePadsA[1].triggerClick(); }
+        else if (action == "AUTO - A") { if (activePadModeA != 1) padModesA[1].triggerClick(); hotCuePadsA[2].triggerClick(); }
+        else if (action == "AUTO LOOP A") { if (activePadModeA != 1) padModesA[1].triggerClick(); hotCuePadsA[3].triggerClick(); }
+        else if (action == "AUTO + B") { if (activePadModeB != 1) padModesB[1].triggerClick(); hotCuePadsB[1].triggerClick(); }
+        else if (action == "AUTO - B") { if (activePadModeB != 1) padModesB[1].triggerClick(); hotCuePadsB[2].triggerClick(); }
+        else if (action == "AUTO LOOP B") { if (activePadModeB != 1) padModesB[1].triggerClick(); hotCuePadsB[3].triggerClick(); }
+        else if (action == "FLANGER A") { if (activePadModeA != 1) padModesA[1].triggerClick(); hotCuePadsA[6].triggerClick(); }
+        else if (action == "ECHO A") { if (activePadModeA != 1) padModesA[1].triggerClick(); hotCuePadsA[7].triggerClick(); }
+        else if (action == "FLANGER B") { if (activePadModeB != 1) padModesB[1].triggerClick(); hotCuePadsB[6].triggerClick(); }
+        else if (action == "ECHO B") { if (activePadModeB != 1) padModesB[1].triggerClick(); hotCuePadsB[7].triggerClick(); }
+        else if (action == "HEADPHONE CUE A") headphoneCueAButton.triggerClick();
+        else if (action == "HEADPHONE CUE B") headphoneCueBButton.triggerClick();
     }
 
     void refreshMidiDevices()
@@ -2247,6 +2434,12 @@ private:
     juce::Label midiLabel;
     std::unique_ptr<juce::MidiInput> midiInput;
     std::atomic<int> midiMessageCount{ 0 }, midiLastStatus{ 0 }, midiLastData1{ 0 }, midiLastData2{ 0 };
+    juce::CriticalSection midiMappingLock;
+    juce::Array<MidiBinding> midiBindings;
+    juce::String midiLearnAction;
+    std::atomic<bool> midiLearnArmed{ false }, pendingMidiLearnCapture{ false };
+    std::atomic<int> pendingMidiLearnStatus{ 0 }, pendingMidiLearnData1{ 0 };
+    std::atomic<bool> pendingMidiLearnIsController{ false };
     std::atomic<bool> midiPlayARequest{ false };
     std::atomic<bool> midiPlayBRequest{ false };
     double cuePositionA = 0.0, cuePositionB = 0.0;
@@ -3138,6 +3331,32 @@ private:
             nudgeDeck(1, jogDeltaB * 0.025);
         if (midiDeckBLevelRequest.exchange(false))
             volumeB.setValue(midiDeckBLevel.load(), juce::dontSendNotification);
+        if (pendingMidiLearnCapture.exchange(false, std::memory_order_acq_rel))
+        {
+            MidiBinding binding;
+            {
+                const juce::ScopedLock lock(midiMappingLock);
+                binding.action = midiLearnAction;
+                binding.status = pendingMidiLearnStatus.load();
+                binding.data1 = pendingMidiLearnData1.load();
+                binding.isController = pendingMidiLearnIsController.load();
+                if (binding.action.isNotEmpty())
+                {
+                    for (int i = midiBindings.size(); --i >= 0;)
+                        if (midiBindings.getReference(i).action == binding.action)
+                            midiBindings.remove(i);
+                    midiBindings.add(binding);
+                }
+            }
+            if (binding.action.isNotEmpty())
+            {
+                saveMidiBindings();
+                status.setText("MAPEO GUARDADO: " + binding.action + " -> "
+                    + juce::String(binding.status) + " / " + juce::String(binding.data1),
+                    juce::dontSendNotification);
+            }
+        }
+
         const int midiCount = midiMessageCount.load();
         static int previousMidiCount = 0;
         if (midiCount != previousMidiCount)
