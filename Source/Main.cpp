@@ -2640,15 +2640,18 @@ private:
                     {
                         for (int pad = 0; pad < 8; ++pad)
                         {
-                            // FLANGER stays latched; ECHO is a one-shot Echo Out trigger.
-                            // PAD 2/3 adjust BPM-based auto-loop size; PAD 7/8 remain Flanger/Echo.
-                            pads[pad].setClickingTogglesState(i == 1 && pad == 6);
-                            pads[pad].setToggleState(false, juce::dontSendNotification);
-                            pads[pad].setEnabled(i != 1 || pad == 1 || pad == 2 || pad >= 6);
+                            // PAD 2/3 select loop size, PAD 4 toggles Auto Loop,
+                            // PAD 7/8 remain the latched Flanger and one-shot Echo Out.
+                            pads[pad].setClickingTogglesState(i == 1 && (pad == 3 || pad == 6));
+                            pads[pad].setToggleState(i == 1 && pad == 3
+                                ? (deckNumber == 0 ? loopEnabledA : loopEnabledB) : false,
+                                juce::dontSendNotification);
+                            pads[pad].setEnabled(i != 1 || (pad >= 1 && pad <= 3) || pad >= 6);
                             pads[pad].setButtonText(i == 1 && pad == 1 ? "AUTO +"
                                 : (i == 1 && pad == 2 ? "AUTO -"
+                                : (i == 1 && pad == 3 ? "AUTO LOOP"
                                 : (i == 1 && pad == 6 ? "FLANGER"
-                                : (i == 1 && pad == 7 ? "ECHO" : juce::String(pad + 1)))));
+                                : (i == 1 && pad == 7 ? "ECHO" : juce::String(pad + 1))))));
                         }
                         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
                             + ": modo " + modes[i].getButtonText() + ".", juce::dontSendNotification);
@@ -2691,37 +2694,79 @@ private:
                     {
                         if (i == 1 || i == 2)
                         {
-                            // PAD 2 grows the loop (2 -> 4 -> 8 -> 16 beats);
-                            // PAD 3 shrinks it (16 -> 8 -> 4 -> 2 beats).
+                            // PAD 2 selects a larger size; PAD 3 selects a smaller size.
+                            // They do not start playback looping: PAD 4 is the dedicated toggle.
                             static constexpr int beatSteps[] = { 2, 4, 8, 16 };
                             auto& step = (deckNumber == 0 ? autoLoopStepA : autoLoopStepB);
+                            const int previousStep = step;
                             step = juce::jlimit(0, 3, step + (i == 1 ? 1 : -1));
                             const int beats = beatSteps[step];
+                            auto& enabled = (deckNumber == 0 ? loopEnabledA : loopEnabledB);
+                            auto& loopIn = (deckNumber == 0 ? loopInA : loopInB);
+                            auto& loopOut = (deckNumber == 0 ? loopOutA : loopOutB);
                             auto& transport = (deckNumber == 0 ? transportA : transportB);
-                            const double trackLength = transport.getLengthInSeconds();
-                            const double position = transport.getCurrentPosition();
-                            if (trackLength <= 0.0)
-                            {
-                                status.setText("Carga una pista antes de activar AUTO LOOP.", juce::dontSendNotification);
-                                return;
-                            }
                             const double sourceBpm = (deckNumber == 0 ? detectedBpmA : detectedBpmB);
                             const double pitchPercent = (deckNumber == 0 ? pitchA.getValue() : pitchB.getValue());
                             const double actualBpm = sourceBpm > 0.0
-                                ? juce::jlimit(40.0, 300.0, sourceBpm * (1.0 - pitchPercent / 100.0))
-                                : 120.0;
+                                ? juce::jlimit(40.0, 300.0, sourceBpm * (1.0 - pitchPercent / 100.0)) : 120.0;
                             const double loopDuration = beats * 60.0 / actualBpm;
-                            if (position + loopDuration > trackLength)
+                            if (enabled && loopIn + loopDuration > transport.getLengthInSeconds())
                             {
+                                step = previousStep;
+                                status.setText("No hay suficiente pista para ampliar el AUTO LOOP a "
+                                    + juce::String(beats) + " beats.", juce::dontSendNotification);
+                                return;
+                            }
+                            if (enabled) loopOut = loopIn + loopDuration;
+                            status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
+                                + ": tamaño seleccionado " + juce::String(beats) + " beats"
+                                + (enabled ? " | AUTO LOOP actualizado." : " | Pulsa PAD 4 para activarlo."),
+                                juce::dontSendNotification);
+                            return;
+                        }
+                        if (i == 3)
+                        {
+                            auto& enabled = (deckNumber == 0 ? loopEnabledA : loopEnabledB);
+                            auto& loopIn = (deckNumber == 0 ? loopInA : loopInB);
+                            auto& loopOut = (deckNumber == 0 ? loopOutA : loopOutB);
+                            auto& transport = (deckNumber == 0 ? transportA : transportB);
+                            const bool nextState = !enabled;
+                            if (!nextState)
+                            {
+                                enabled = false;
+                                pads[i].setToggleState(false, juce::dontSendNotification);
+                                status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
+                                    + ": AUTO LOOP desactivado.", juce::dontSendNotification);
+                                return;
+                            }
+                            const double trackLength = transport.getLengthInSeconds();
+                            if (trackLength <= 0.0)
+                            {
+                                pads[i].setToggleState(false, juce::dontSendNotification);
+                                status.setText("Carga una pista antes de activar AUTO LOOP.", juce::dontSendNotification);
+                                return;
+                            }
+                            static constexpr int beatSteps[] = { 2, 4, 8, 16 };
+                            const int beats = beatSteps[(deckNumber == 0 ? autoLoopStepA : autoLoopStepB)];
+                            const double sourceBpm = (deckNumber == 0 ? detectedBpmA : detectedBpmB);
+                            const double pitchPercent = (deckNumber == 0 ? pitchA.getValue() : pitchB.getValue());
+                            const double actualBpm = sourceBpm > 0.0
+                                ? juce::jlimit(40.0, 300.0, sourceBpm * (1.0 - pitchPercent / 100.0)) : 120.0;
+                            const double position = transport.getCurrentPosition();
+                            const double duration = beats * 60.0 / actualBpm;
+                            if (position + duration > trackLength)
+                            {
+                                pads[i].setToggleState(false, juce::dontSendNotification);
                                 status.setText("No hay suficiente pista restante para un AUTO LOOP de "
                                     + juce::String(beats) + " beats.", juce::dontSendNotification);
                                 return;
                             }
-                            (deckNumber == 0 ? loopInA : loopInB) = position;
-                            (deckNumber == 0 ? loopOutA : loopOutB) = position + loopDuration;
-                            (deckNumber == 0 ? loopEnabledA : loopEnabledB) = true;
+                            loopIn = position;
+                            loopOut = position + duration;
+                            enabled = true;
+                            pads[i].setToggleState(true, juce::dontSendNotification);
                             status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
-                                + ": AUTO LOOP de " + juce::String(beats) + " beats activado"
+                                + ": AUTO LOOP activado: " + juce::String(beats) + " beats"
                                 + (sourceBpm > 0.0 ? " | BPM " + juce::String(actualBpm, 1) : " | BPM no detectado, usando 120")
                                 + ".", juce::dontSendNotification);
                             return;
