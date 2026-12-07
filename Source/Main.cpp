@@ -1324,79 +1324,154 @@ private:
     bool held = false;
 };
 
-class MidiMappingPanel : public juce::Component
+struct MidiBinding
+{
+    juce::String action;
+    int status = 0, data1 = 0;
+    bool isController = false;
+};
+
+static juce::StringArray midiActions()
+{
+    juce::StringArray a;
+    for (auto deck : { " A", " B" })
+        for (auto name : { "PLAY", "CUE", "KEY LOCK", "LOOP IN", "LOOP OUT", "RELOOP",
+                          "AUTO +", "AUTO -", "AUTO LOOP", "FLANGER", "ECHO",
+                          "HEADPHONE CUE", "HOT CUE MODE", "PAD FX1 MODE", "STEMS MODE",
+                          "PAD 1", "PAD 2", "PAD 3", "PAD 4", "PAD 5", "PAD 6", "PAD 7", "PAD 8",
+                          "VOLUME", "LOW", "MID", "HIGH", "FILTER", "GAIN", "PITCH" })
+            a.add(juce::String(name) + deck);
+    a.add("CROSSFADER");
+    a.add("MASTER");
+    return a;
+}
+
+static bool midiContinuous(const juce::String& a)
+{
+    return a == "MASTER" || a == "CROSSFADER" || a.startsWith("VOLUME ")
+        || a.startsWith("LOW ") || a.startsWith("MID ") || a.startsWith("HIGH ")
+        || a.startsWith("FILTER ") || a.startsWith("GAIN ") || a.startsWith("PITCH ");
+}
+
+class MidiMappingPanel : public juce::Component, private juce::ListBoxModel
 {
 public:
-    std::function<void(const juce::String&)> onLearn;
-
+    std::function<void(int, const juce::String&)> onLearn;
+    std::function<void(const juce::Array<MidiBinding>&)> onChange;
+    std::function<void()> onCancel;
+    juce::Array<MidiBinding> rows;
     MidiMappingPanel()
     {
-        setSize(520, 250);
-        title.setText("MIDI MAPPING - PIONEER DDJ-RB", juce::dontSendNotification);
-        title.setFont(juce::Font(20.0f, juce::Font::bold));
-        title.setJustificationType(juce::Justification::centred);
+        setSize(780, 520);
+        title.setText("MIDI MAPPING  |  DJ STUDIO RB", juce::dontSendNotification);
+        title.setFont(juce::Font(22.0f, juce::Font::bold));
         addAndMakeVisible(title);
-
-        action.addItem("PLAY A", 1);
-        action.addItem("PLAY B", 2);
-        action.addItem("CUE A", 3);
-        action.addItem("CUE B", 4);
-        action.addItem("AUTO + A", 5);
-        action.addItem("AUTO - A", 6);
-        action.addItem("AUTO LOOP A", 7);
-        action.addItem("AUTO + B", 8);
-        action.addItem("AUTO - B", 9);
-        action.addItem("AUTO LOOP B", 10);
-        action.addItem("FLANGER A", 11);
-        action.addItem("ECHO A", 12);
-        action.addItem("FLANGER B", 13);
-        action.addItem("ECHO B", 14);
-        action.addItem("HEADPHONE CUE A", 15);
-        action.addItem("HEADPHONE CUE B", 16);
+        for (const auto& a : midiActions()) action.addItem(a, action.getNumItems() + 1);
         action.setSelectedId(1);
         addAndMakeVisible(action);
-
-        instruction.setText("1. Selecciona una función.  2. Pulsa APRENDER.  3. Presiona el control físico.",
-                            juce::dontSendNotification);
-        instruction.setJustificationType(juce::Justification::centred);
-        instruction.setColour(juce::Label::textColourId, juce::Colour(190, 205, 220));
-        addAndMakeVisible(instruction);
-
-        learn.setButtonText("APRENDER MIDI");
-        learn.setColour(juce::TextButton::buttonColourId, juce::Colour(25, 125, 110));
-        addAndMakeVisible(learn);
-        learn.onClick = [this]
-        {
-            if (onLearn && action.getSelectedId() > 0)
-                onLearn(action.getText());
-            instruction.setText("ESPERANDO CONTROLADOR... presiona ahora el botón o pad físico.",
-                                juce::dontSendNotification);
+        table.setModel(this);
+        table.setRowHeight(27);
+        addAndMakeVisible(table);
+        header.setText("FUNCIÓN                              MIDI IN (STATUS / NOTE / CC)                  TIPO", juce::dontSendNotification);
+        addAndMakeVisible(header);
+        info.setText("Selecciona una fila o agrega una función para aprender.", juce::dontSendNotification);
+        addAndMakeVisible(info);
+        for (auto* b : { &learn, &add, &duplicate, &remove, &importButton, &exportButton, &defaults, &cancel })
+            addAndMakeVisible(b);
+        learn.onClick = [this] {
+            int i = table.getSelectedRow();
+            if (i < 0) { MidiBinding b; b.action = action.getText(); rows.add(b); changed(); i = rows.size()-1; table.selectRow(i); }
+            if (onLearn && juce::isPositiveAndBelow(i, rows.size())) {
+                onLearn(i, rows[i].action);
+                info.setText("LEARN: presiona o mueve el control físico.", juce::dontSendNotification);
+            }
         };
+        add.onClick = [this] { MidiBinding b; b.action = action.getText(); rows.add(b); changed(); table.selectRow(rows.size()-1); };
+        duplicate.onClick = [this] { int i=table.getSelectedRow(); if (juce::isPositiveAndBelow(i, rows.size())) { auto b=rows[i]; b.status=0; b.data1=0; rows.add(b); changed(); table.selectRow(rows.size()-1); } };
+        remove.onClick = [this] { int i=table.getSelectedRow(); if (juce::isPositiveAndBelow(i, rows.size())) { rows.remove(i); changed(); } };
+        defaults.onClick = [this] { rows.clear(); changed(); info.setText("Mapeo personalizado borrado; controles originales activos.", juce::dontSendNotification); };
+        cancel.onClick = [this] { if(onCancel) onCancel(); info.setText("Aprendizaje cancelado.", juce::dontSendNotification); };
+        importButton.onClick = [this] { chooseFile(false); };
+        exportButton.onClick = [this] { chooseFile(true); };
     }
-
-    void paint(juce::Graphics& g) override
+    void refresh(const juce::Array<MidiBinding>& data)
     {
-        g.fillAll(juce::Colour(18, 24, 33));
-        g.setColour(juce::Colour(48, 65, 82));
-        g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8.0f), 10.0f, 1.5f);
+        rows = data; table.updateContent(); table.repaint();
     }
-
+    void report(const juce::String& message) { info.setText(message, juce::dontSendNotification); }
+    void paint(juce::Graphics& g) override { g.fillAll(juce::Colour(18,24,33)); }
     void resized() override
     {
-        auto area = getLocalBounds().reduced(22);
-        title.setBounds(area.removeFromTop(42));
-        area.removeFromTop(18);
-        action.setBounds(area.removeFromTop(34).reduced(35, 0));
-        area.removeFromTop(14);
-        instruction.setBounds(area.removeFromTop(48));
-        area.removeFromTop(8);
-        learn.setBounds(area.removeFromTop(38).reduced(110, 0));
+        auto a=getLocalBounds().reduced(18);
+        title.setBounds(a.removeFromTop(38));
+        action.setBounds(a.removeFromTop(32));
+        a.removeFromTop(8);
+        header.setBounds(a.removeFromTop(28));
+        auto buttons=a.removeFromBottom(36);
+        for(auto* b : { &learn,&add,&duplicate,&remove,&importButton,&exportButton,&defaults,&cancel })
+            b->setBounds(buttons.removeFromLeft(buttons.getWidth() / (b==&cancel ? 1 : b==&defaults ? 2 : b==&exportButton ? 3 : b==&importButton ? 4 : b==&remove ? 5 : b==&duplicate ? 6 : b==&add ? 7 : 8)).reduced(2,0));
+        info.setBounds(a.removeFromBottom(38));
+        table.setBounds(a);
     }
-
 private:
-    juce::Label title, instruction;
+    juce::Label title,header,info;
     juce::ComboBox action;
-    juce::TextButton learn;
+    juce::ListBox table;
+    juce::TextButton learn{"LEARN"},add{"ADD"},duplicate{"DUPLICATE"},remove{"DELETE"},
+        importButton{"IMPORT"},exportButton{"EXPORT"},defaults{"DEFAULT"},cancel{"CANCEL"};
+    std::unique_ptr<juce::FileChooser> chooser;
+    int getNumRows() override { return rows.size(); }
+    void paintListBoxItem(int i,juce::Graphics& g,int w,int h,bool selected) override
+    {
+        if(!juce::isPositiveAndBelow(i,rows.size())) return;
+        if(selected) g.fillAll(juce::Colour(32,95,125));
+        else if(i%2==0) g.fillAll(juce::Colour(31,39,50));
+        const auto& b=rows.getReference(i);
+        g.setColour(juce::Colours::white);
+        g.drawText(b.action,8,0,w*38/100,h,juce::Justification::centredLeft,true);
+        g.drawText(b.status==0 ? juce::String("--") : juce::String(b.status)+" / "+juce::String(b.data1),
+                   w*40/100,0,w*30/100,h,juce::Justification::centredLeft,true);
+        g.drawText(b.status==0 ? juce::String("--") : b.isController ? juce::String("CC") : juce::String("NOTE"),
+                   w*76/100,0,w*24/100,h,juce::Justification::centredLeft,true);
+    }
+    void changed()
+    {
+        if(onCancel) onCancel();
+        table.updateContent(); table.repaint();
+        if(onChange) onChange(rows);
+    }
+    void chooseFile(bool save)
+    {
+        chooser=std::make_unique<juce::FileChooser>(save?"Exportar mapeo DJ Studio RB":"Importar mapeo DJ Studio RB",
+            juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("DJStudioRB-mapping.csv"),"*.csv");
+        juce::Component::SafePointer<MidiMappingPanel> safe(this);
+        chooser->launchAsync((save ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting :
+            juce::FileBrowserComponent::openMode) | juce::FileBrowserComponent::canSelectFiles,
+            [safe,save](const juce::FileChooser& fc) {
+                if(safe==nullptr || fc.getResult()==juce::File()) return;
+                auto f=fc.getResult();
+                if(save) {
+                    juce::String out="Action,Status,Data1,Type\n";
+                    for(const auto& b:safe->rows)
+                        out+=b.action+","+juce::String(b.status)+","+juce::String(b.data1)+","+(b.isController?"CC":"NOTE")+"\n";
+                    safe->report(f.withFileExtension(".csv").replaceWithText(out)?"CSV exportado.":"Error al exportar.");
+                } else {
+                    juce::Array<MidiBinding> imported;
+                    const auto lines=juce::StringArray::fromLines(f.loadFileAsString());
+                    if(lines.isEmpty() || lines[0].trim()!="Action,Status,Data1,Type") { safe->report("Formato CSV no compatible."); return; }
+                    for(int i=1;i<lines.size();++i) {
+                        if(lines[i].trim().isEmpty()) continue;
+                        auto p=juce::StringArray::fromTokens(lines[i],",","");
+                        if(p.size()!=4 || !midiActions().contains(p[0])) { safe->report("CSV contiene una función no compatible."); return; }
+                        MidiBinding b; b.action=p[0]; b.status=p[1].getIntValue(); b.data1=p[2].getIntValue(); b.isController=p[3]=="CC";
+                        if(b.data1<0 || b.data1>127 || (b.status!=0 && (b.status< (b.isController?176:144) || b.status>(b.isController?191:159))) || (p[3]!="CC" && p[3]!="NOTE") || (b.status!=0 && midiContinuous(b.action) && !b.isController)) { safe->report("Señal MIDI inválida."); return; }
+                        for(const auto& old:imported) if(b.status!=0 && old.status==b.status && old.data1==b.data1) { safe->report("CSV tiene señales duplicadas."); return; }
+                        imported.add(b);
+                    }
+                    safe->rows=imported; safe->changed(); safe->report("CSV importado.");
+                }
+            });
+    }
 };
 
 class DJStudioRB : public juce::AudioAppComponent, private juce::Timer, public juce::FileDragAndDropTarget, public juce::MidiInputCallback
@@ -1640,22 +1715,32 @@ public:
         libraryPanel.onClose = [this] { libraryPanel.setVisible(false); };
         libraryPanel.onMidiSettings = [this]
         {
-            juce::DialogWindow::LaunchOptions options;
+            if (midiPanel != nullptr) return;
             auto* panel = new MidiMappingPanel();
-            panel->onLearn = [this](const juce::String& action)
-            {
-                const juce::ScopedLock lock(midiMappingLock);
-                midiLearnAction = action;
-                midiLearnArmed.store(true, std::memory_order_release);
-                status.setText("MIDI LEARN: presiona ahora el control para " + action + ".",
-                               juce::dontSendNotification);
+            midiPanel = panel;
+            { const juce::ScopedLock lock(midiMappingLock); panel->refresh(midiBindings); }
+            juce::Component::SafePointer<DJStudioRB> safe(this);
+            panel->onCancel = [safe] { if(safe!=nullptr) { safe->midiLearnArmed.store(false); safe->pendingMidiLearnCapture.store(false); } };
+            panel->onChange = [safe](const juce::Array<MidiBinding>& rows) {
+                if(safe==nullptr) return;
+                { const juce::ScopedLock lock(safe->midiMappingLock); safe->midiBindings=rows; }
+                safe->saveMidiBindings();
             };
+            panel->onLearn = [safe](int row,const juce::String& action) {
+                if(safe==nullptr) return;
+                const juce::ScopedLock lock(safe->midiMappingLock);
+                safe->midiLearnRow=row;
+                safe->midiLearnAction=action;
+                safe->pendingMidiLearnCapture.store(false);
+                safe->midiLearnArmed.store(true);
+            };
+            juce::DialogWindow::LaunchOptions options;
             options.content.setOwned(panel);
-            options.dialogTitle = "Configuración MIDI - Pioneer DDJ-RB";
-            options.dialogBackgroundColour = juce::Colour(18, 24, 33);
-            options.escapeKeyTriggersCloseButton = true;
-            options.useNativeTitleBar = true;
-            options.resizable = false;
+            options.dialogTitle = "MIDI Mapping - DJ Studio RB";
+            options.dialogBackgroundColour = juce::Colour(18,24,33);
+            options.escapeKeyTriggersCloseButton=true;
+            options.useNativeTitleBar=true;
+            options.resizable=true;
             options.launchAsync();
         };
         libraryPanel.bpmFor = [this](const juce::File& f) { return loadCachedTrackBpm(f); };
@@ -1986,37 +2071,39 @@ public:
         midiLastData1.store(rawData1);
         midiLastData2.store(rawData2);
 
-        if (midiLearnArmed.exchange(false, std::memory_order_acq_rel))
+        const bool notePress=message.isNoteOn() && message.getVelocity()>0;
+        const bool cc=message.isController();
+        if (midiLearnArmed.load() || pendingMidiLearnCapture.load())
         {
-            pendingMidiLearnStatus.store(rawStatus);
-            pendingMidiLearnData1.store(rawData1);
-            pendingMidiLearnIsController.store(message.isController());
-            pendingMidiLearnCapture.store(true, std::memory_order_release);
+            const juce::ScopedLock lock(midiMappingLock);
+            if (midiLearnArmed.load() && (notePress || cc) && (!midiContinuous(midiLearnAction) || cc))
+            {
+                pendingMidiLearnStatus.store(rawStatus);
+                pendingMidiLearnData1.store(rawData1);
+                pendingMidiLearnIsController.store(cc);
+                pendingMidiLearnCapture.store(true);
+                midiLearnArmed.store(false);
+            }
             return;
         }
-
         juce::String mappedAction;
         {
             const juce::ScopedLock lock(midiMappingLock);
-            for (const auto& binding : midiBindings)
-            {
-                if (binding.status == rawStatus && binding.data1 == rawData1
-                    && binding.isController == message.isController()
-                    && ((message.isNoteOn() && message.getVelocity() > 0)
-                        || (message.isController() && message.getControllerValue() > 0)))
-                {
-                    mappedAction = binding.action;
-                    break;
+            for(const auto& b:midiBindings)
+                if(b.status!=0 && b.status==rawStatus && b.data1==rawData1
+                    && ((cc && b.isController) || (notePress && !b.isController))) {
+                    mappedAction=b.action; break;
                 }
-            }
         }
-        if (mappedAction.isNotEmpty())
+        if(mappedAction.isNotEmpty())
         {
-            juce::Component::SafePointer<DJStudioRB> safe(this);
-            juce::MessageManager::callAsync([safe, mappedAction]
+            if(!cc || midiContinuous(mappedAction) || rawData2==127)
             {
-                if (safe != nullptr) safe->dispatchMappedMidiAction(mappedAction);
-            });
+                juce::Component::SafePointer<DJStudioRB> safe(this);
+                juce::MessageManager::callAsync([safe,mappedAction,rawData2] {
+                    if(safe!=nullptr) safe->dispatchMappedMidiAction(mappedAction,rawData2);
+                });
+            }
             return;
         }
 
@@ -2087,14 +2174,6 @@ public:
         }
     }
 
-    struct MidiBinding
-    {
-        juce::String action;
-        int status = 0;
-        int data1 = 0;
-        bool isController = false;
-    };
-
     juce::File midiMappingFile() const
     {
         auto folder = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
@@ -2135,24 +2214,48 @@ public:
         }
     }
 
-    void dispatchMappedMidiAction(const juce::String& action)
+    void dispatchMappedMidiAction(const juce::String& action, int value)
     {
-        if (action == "PLAY A") toggleDeckPlayback(0);
-        else if (action == "PLAY B") toggleDeckPlayback(1);
-        else if (action == "CUE A") cueButtonPressed(0, false);
-        else if (action == "CUE B") cueButtonPressed(1, false);
-        else if (action == "AUTO + A") { if (activePadModeA != 1) padModesA[1].triggerClick(); hotCuePadsA[1].triggerClick(); }
-        else if (action == "AUTO - A") { if (activePadModeA != 1) padModesA[1].triggerClick(); hotCuePadsA[2].triggerClick(); }
-        else if (action == "AUTO LOOP A") { if (activePadModeA != 1) padModesA[1].triggerClick(); hotCuePadsA[3].triggerClick(); }
-        else if (action == "AUTO + B") { if (activePadModeB != 1) padModesB[1].triggerClick(); hotCuePadsB[1].triggerClick(); }
-        else if (action == "AUTO - B") { if (activePadModeB != 1) padModesB[1].triggerClick(); hotCuePadsB[2].triggerClick(); }
-        else if (action == "AUTO LOOP B") { if (activePadModeB != 1) padModesB[1].triggerClick(); hotCuePadsB[3].triggerClick(); }
-        else if (action == "FLANGER A") { if (activePadModeA != 1) padModesA[1].triggerClick(); hotCuePadsA[6].triggerClick(); }
-        else if (action == "ECHO A") { if (activePadModeA != 1) padModesA[1].triggerClick(); hotCuePadsA[7].triggerClick(); }
-        else if (action == "FLANGER B") { if (activePadModeB != 1) padModesB[1].triggerClick(); hotCuePadsB[6].triggerClick(); }
-        else if (action == "ECHO B") { if (activePadModeB != 1) padModesB[1].triggerClick(); hotCuePadsB[7].triggerClick(); }
-        else if (action == "HEADPHONE CUE A") headphoneCueAButton.triggerClick();
-        else if (action == "HEADPHONE CUE B") headphoneCueBButton.triggerClick();
+        const bool b=action.endsWith(" B");
+        const int deck=b?1:0;
+        auto* pads=b?hotCuePadsB:hotCuePadsA;
+        auto* modes=b?padModesB:padModesA;
+        auto press=[](juce::Button& button) {
+            if(!button.isEnabled()) return;
+            if(button.getClickingTogglesState()) button.setToggleState(!button.getToggleState(),juce::dontSendNotification);
+            if(button.onClick) button.onClick();
+        };
+        if(action.startsWith("PLAY ")) toggleDeckPlayback(deck);
+        else if(action.startsWith("CUE ")) cueButtonPressed(deck,false);
+        else if(action.startsWith("KEY LOCK ")) press(b?keyLockB:keyLockA);
+        else if(action.startsWith("HEADPHONE CUE ")) press(b?headphoneCueBButton:headphoneCueAButton);
+        else if(action.startsWith("LOOP IN ")) press(b?loopInButtonB:loopInButtonA);
+        else if(action.startsWith("LOOP OUT ")) press(b?loopOutButtonB:loopOutButtonA);
+        else if(action.startsWith("RELOOP ")) press(b?reloopButtonB:reloopButtonA);
+        else if(action.startsWith("HOT CUE MODE ")) press(modes[0]);
+        else if(action.startsWith("PAD FX1 MODE ")) press(modes[1]);
+        else if(action.startsWith("STEMS MODE ")) press(modes[2]);
+        else if(action.startsWith("PAD ")) { int i=action.substring(4).getIntValue()-1; if(i>=0 && i<8) press(pads[i]); }
+        else if(action.startsWith("AUTO ") || action.startsWith("FLANGER ") || action.startsWith("ECHO "))
+        {
+            if((b?activePadModeB:activePadModeA)!=1) press(modes[1]);
+            int i=action.startsWith("AUTO +")?1:action.startsWith("AUTO -")?2:action.startsWith("AUTO LOOP")?3:action.startsWith("FLANGER")?6:7;
+            press(pads[i]);
+        }
+        else if(midiContinuous(action))
+        {
+            juce::Slider* slider=nullptr;
+            if(action=="MASTER") slider=&masterFader;
+            else if(action=="CROSSFADER") slider=&crossfader;
+            else if(action.startsWith("VOLUME ")) slider=b?&volumeB:&volumeA;
+            else if(action.startsWith("GAIN ")) slider=b?&channelFaderB:&channelFaderA;
+            else if(action.startsWith("LOW ")) slider=b?&eqLowB:&eqLowA;
+            else if(action.startsWith("MID ")) slider=b?&eqMidB:&eqMidA;
+            else if(action.startsWith("HIGH ")) slider=b?&eqHighB:&eqHighA;
+            else if(action.startsWith("FILTER ")) slider=b?&filterB:&filterA;
+            else if(action.startsWith("PITCH ")) slider=b?&pitchB:&pitchA;
+            if(slider) slider->setValue(slider->getMinimum()+(slider->getMaximum()-slider->getMinimum())*value/127.0,juce::sendNotificationSync);
+        }
     }
 
     void refreshMidiDevices()
@@ -2437,6 +2540,8 @@ private:
     juce::CriticalSection midiMappingLock;
     juce::Array<MidiBinding> midiBindings;
     juce::String midiLearnAction;
+    int midiLearnRow = -1;
+    juce::Component::SafePointer<MidiMappingPanel> midiPanel;
     std::atomic<bool> midiLearnArmed{ false }, pendingMidiLearnCapture{ false };
     std::atomic<int> pendingMidiLearnStatus{ 0 }, pendingMidiLearnData1{ 0 };
     std::atomic<bool> pendingMidiLearnIsController{ false };
@@ -3331,30 +3436,25 @@ private:
             nudgeDeck(1, jogDeltaB * 0.025);
         if (midiDeckBLevelRequest.exchange(false))
             volumeB.setValue(midiDeckBLevel.load(), juce::dontSendNotification);
-        if (pendingMidiLearnCapture.exchange(false, std::memory_order_acq_rel))
+        if(midiPanel==nullptr) { midiLearnArmed.store(false); pendingMidiLearnCapture.store(false); }
+        if (pendingMidiLearnCapture.exchange(false))
         {
-            MidiBinding binding;
+            juce::String feedback;
             {
                 const juce::ScopedLock lock(midiMappingLock);
-                binding.action = midiLearnAction;
-                binding.status = pendingMidiLearnStatus.load();
-                binding.data1 = pendingMidiLearnData1.load();
-                binding.isController = pendingMidiLearnIsController.load();
-                if (binding.action.isNotEmpty())
+                if(midiPanel!=nullptr && juce::isPositiveAndBelow(midiLearnRow,midiBindings.size()))
                 {
-                    for (int i = midiBindings.size(); --i >= 0;)
-                        if (midiBindings.getReference(i).action == binding.action)
-                            midiBindings.remove(i);
-                    midiBindings.add(binding);
+                    auto& binding=midiBindings.getReference(midiLearnRow);
+                    const int st=pendingMidiLearnStatus.load(), n=pendingMidiLearnData1.load();
+                    bool conflict=false;
+                    for(int i=0;i<midiBindings.size();++i)
+                        if(i!=midiLearnRow && midiBindings[i].status==st && midiBindings[i].data1==n) conflict=true;
+                    if(conflict) feedback="Señal ya asignada. Elimina la asignación anterior.";
+                    else { binding.status=st; binding.data1=n; binding.isController=pendingMidiLearnIsController.load(); feedback="MAPEO GUARDADO: "+binding.action; }
+                    midiPanel->refresh(midiBindings);
                 }
             }
-            if (binding.action.isNotEmpty())
-            {
-                saveMidiBindings();
-                status.setText("MAPEO GUARDADO: " + binding.action + " -> "
-                    + juce::String(binding.status) + " / " + juce::String(binding.data1),
-                    juce::dontSendNotification);
-            }
+            if(feedback.isNotEmpty()) { saveMidiBindings(); if(midiPanel!=nullptr) midiPanel->report(feedback); }
         }
 
         const int midiCount = midiMessageCount.load();
