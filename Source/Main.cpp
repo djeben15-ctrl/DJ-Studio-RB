@@ -1339,7 +1339,7 @@ static juce::StringArray midiActions()
                           "AUTO +", "AUTO -", "AUTO LOOP", "FLANGER", "ECHO",
                           "HEADPHONE CUE", "HOT CUE MODE", "PAD FX1 MODE", "STEMS MODE",
                           "PAD 1", "PAD 2", "PAD 3", "PAD 4", "PAD 5", "PAD 6", "PAD 7", "PAD 8",
-                          "VOLUME", "LOW", "MID", "HIGH", "FILTER", "GAIN", "PITCH" })
+                          "VOLUME", "LOW", "MID", "HIGH", "FILTER", "GAIN", "PITCH", "JOG BEND" })
             a.add(juce::String(name) + deck);
     a.add("CROSSFADER");
     a.add("MASTER");
@@ -1350,7 +1350,7 @@ static bool midiContinuous(const juce::String& a)
 {
     return a == "MASTER" || a == "CROSSFADER" || a.startsWith("VOLUME ")
         || a.startsWith("LOW ") || a.startsWith("MID ") || a.startsWith("HIGH ")
-        || a.startsWith("FILTER ") || a.startsWith("GAIN ") || a.startsWith("PITCH ");
+        || a.startsWith("FILTER ") || a.startsWith("GAIN ") || a.startsWith("PITCH ") || a.startsWith("JOG BEND ");
 }
 
 class MidiMappingPanel : public juce::Component, private juce::ListBoxModel
@@ -2097,6 +2097,13 @@ public:
         }
         if(mappedAction.isNotEmpty())
         {
+            if(cc && mappedAction.startsWith("JOG BEND "))
+            {
+                const int delta = rawData2 - 64;
+                if(delta != 0 && rawData2 > 0)
+                    (mappedAction.endsWith(" B") ? midiJogDeltaB : midiJogDeltaA).fetch_add(delta);
+                return;
+            }
             if(!cc || midiContinuous(mappedAction) || rawData2==127)
             {
                 juce::Component::SafePointer<DJStudioRB> safe(this);
@@ -2554,6 +2561,8 @@ private:
     bool cueReadyA = false, cueReadyB = false;
     bool pendingPlayA = false, pendingPlayB = false;
     std::atomic<int> midiJogDeltaA{ 0 }, midiJogDeltaB{ 0 };
+    double jogBendA = 0.0, jogBendB = 0.0;
+    double jogBendUntilA = 0.0, jogBendUntilB = 0.0;
     std::atomic<float> midiDeckBLevel{ 1.0f };
     std::atomic<bool> midiDeckBLevelRequest{ false };
     juce::TextButton headphoneCueAButton{ "CUE A" }, headphoneCueBButton{ "CUE B" };
@@ -3433,10 +3442,8 @@ private:
             toggleDeckPlayback(1);
         const int jogDeltaA = midiJogDeltaA.exchange(0);
         const int jogDeltaB = midiJogDeltaB.exchange(0);
-        if (jogDeltaA != 0)
-            nudgeDeck(0, jogDeltaA * 0.025);
-        if (jogDeltaB != 0)
-            nudgeDeck(1, jogDeltaB * 0.025);
+        updateJogBend(0, jogDeltaA);
+        updateJogBend(1, jogDeltaB);
         if (midiDeckBLevelRequest.exchange(false))
             volumeB.setValue(midiDeckBLevel.load(), juce::dontSendNotification);
         if(midiPanel==nullptr) { midiLearnArmed.store(false); pendingMidiLearnCapture.store(false); }
@@ -3545,6 +3552,23 @@ private:
             const auto& slider = (deckNumber == 0 ? seekA : seekB);
             transport.setPosition(slider.getValue() * length);
         }
+    }
+
+    void updateJogBend(int deck, int delta)
+    {
+        auto& transport = deck == 0 ? transportA : transportB;
+        auto& bend = deck == 0 ? jogBendA : jogBendB;
+        auto& until = deck == 0 ? jogBendUntilA : jogBendUntilB;
+        auto& source = deck == 0 ? pitchSourceA : pitchSourceB;
+        const double base = -(deck == 0 ? pitchA.getValue() : pitchB.getValue());
+        const bool locked = deck == 0 ? keyLockA.getToggleState() : keyLockB.getToggleState();
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        const bool playing = transport.isPlaying() && !(deck == 0 ? cuePrimingA.load() || cueReadyA : cuePrimingB.load() || cueReadyB);
+        const double previous = bend;
+        if (!playing) { bend = 0.0; if (delta != 0 && transport.getLengthInSeconds() > 0.0) { nudgeDeck(deck, delta * 0.025); source.resetStream(); } }
+        else if (delta != 0) { bend = juce::jlimit(-6.0, 6.0, delta * 1.5); until = now + 160.0; }
+        else if (now >= until) bend = 0.0;
+        if (previous != bend) source.setPitchPercent(base + bend, locked);
     }
 
     void nudgeDeck(int deckNumber, double seconds)
