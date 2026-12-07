@@ -1005,6 +1005,19 @@ public:
         repaint();
     }
 
+    // Loop markers use the same normalized timeline as the scrolling RGB waveform.
+    void setLoopRegion(bool enabled, double startSeconds, double endSeconds)
+    {
+        loopVisible = enabled && durationSeconds > 0.0 && endSeconds > startSeconds;
+        if (loopVisible)
+        {
+            loopStart = juce::jlimit(0.0, 1.0, startSeconds / durationSeconds);
+            loopEnd = juce::jlimit(0.0, 1.0, endSeconds / durationSeconds);
+            loopVisible = loopEnd > loopStart;
+        }
+        repaint();
+    }
+
     void paint(juce::Graphics& g) override
     {
         auto area = getLocalBounds().toFloat();
@@ -1036,6 +1049,26 @@ public:
 
         // Keep the playhead fixed in the exact centre. At the beginning of a
         // track, the waveform starts at the centre and scrolls left on PLAY.
+        const float waveformLeft = area.getX() + 6.0f;
+        const float waveformRight = waveformLeft + static_cast<float>(columns);
+        const float loopStartX = waveformLeft + static_cast<float>(columns * 0.5)
+            + static_cast<float>((loopStart - centrePosition) / samplesPerPixel);
+        const float loopEndX = waveformLeft + static_cast<float>(columns * 0.5)
+            + static_cast<float>((loopEnd - centrePosition) / samplesPerPixel);
+
+        // Shade the active loop behind the RGB waveform, so the audio colours remain visible.
+        if (loopVisible && loopEndX > waveformLeft && loopStartX < waveformRight)
+        {
+            const float visibleStart = juce::jlimit(waveformLeft, waveformRight, loopStartX);
+            const float visibleEnd = juce::jlimit(waveformLeft, waveformRight, loopEndX);
+            if (visibleEnd > visibleStart)
+            {
+                g.setColour(juce::Colour(35, 190, 235).withAlpha(0.19f));
+                g.fillRect(visibleStart, area.getY() + 2.0f,
+                           visibleEnd - visibleStart, area.getHeight() - 4.0f);
+            }
+        }
+
         for (int x = 0; x < columns; ++x)
         {
             const double trackPosition = centrePosition
@@ -1050,6 +1083,28 @@ public:
             const float px = area.getX() + 6.0f + static_cast<float>(x);
             g.setColour(sample.colour);
             g.drawLine(px, centreY - h, px, centreY + h, 1.6f);
+        }
+
+        // Draw IN/OUT boundaries over the waveform, aligned to its scrolling timeline.
+        if (loopVisible)
+        {
+            const auto markerColour = juce::Colour(80, 225, 255);
+            if (loopStartX >= waveformLeft && loopStartX <= waveformRight)
+            {
+                g.setColour(markerColour.withAlpha(0.95f));
+                g.drawLine(loopStartX, area.getY() + 2.0f, loopStartX, area.getBottom() - 2.0f, 1.8f);
+                g.setFont(juce::Font(10.0f, juce::Font::bold));
+                g.drawText("IN", juce::Rectangle<float>(loopStartX + 3.0f, area.getY() + 3.0f, 24.0f, 14.0f),
+                           juce::Justification::centredLeft, false);
+            }
+            if (loopEndX >= waveformLeft && loopEndX <= waveformRight)
+            {
+                g.setColour(markerColour.withAlpha(0.95f));
+                g.drawLine(loopEndX, area.getY() + 2.0f, loopEndX, area.getBottom() - 2.0f, 1.8f);
+                g.setFont(juce::Font(10.0f, juce::Font::bold));
+                g.drawText("OUT", juce::Rectangle<float>(loopEndX - 29.0f, area.getY() + 3.0f, 26.0f, 14.0f),
+                           juce::Justification::centredRight, false);
+            }
         }
 
         // Playhead and track start are aligned at the centre when playback begins.
@@ -1128,6 +1183,8 @@ private:
     std::vector<RgbBin> rgbBins;
     double playhead = 0.0;
     double durationSeconds = 1.0;
+    double loopStart = 0.0, loopEnd = 0.0;
+    bool loopVisible = false;
 };
 
 class VUMeter : public juce::Component
@@ -3038,6 +3095,8 @@ private:
             ? cuePositionB : transportB.getCurrentPosition();
         waveformA.setPlayhead(lengthA > 0.0 ? displayPositionA / lengthA : 0.0);
         waveformB.setPlayhead(lengthB > 0.0 ? displayPositionB / lengthB : 0.0);
+        waveformA.setLoopRegion(loopEnabledA, loopInA, loopOutA);
+        waveformB.setLoopRegion(loopEnabledB, loopInB, loopOutB);
         if (loopEnabledA && loopOutA > loopInA && transportA.isPlaying()
             && transportA.getCurrentPosition() >= loopOutA)
             transportA.setPosition(loopInA);
