@@ -1647,8 +1647,15 @@ public:
         crossfader.setColour(juce::Slider::trackColourId, juce::Colour(35, 210, 205));
         crossfader.setColour(juce::Slider::thumbColourId, juce::Colours::white);
         addAndMakeVisible(crossfader);
+        crossfader.onValueChange = [this] { crossPosition.store(static_cast<float>(crossfader.getValue())); };
+        crossCurveButton.setButtonText("CURVA: LINEAL");
+        crossCurveButton.setColour(juce::TextButton::buttonColourId, juce::Colour(38,91,135));
+        crossCurveButton.setTooltip("Seleccionar respuesta del crossfader: Smooth, Sharp o Ajustable");
+        crossCurveButton.onClick = [this] { showCrossfaderCurve(); };
+        addAndMakeVisible(crossCurveButton);
+        loadCrossfaderCurve();
 
-        mixerLabel.setText("CROSSFADER   A  ◀────●────▶  B", juce::dontSendNotification);
+        mixerLabel.setText("CROSSFADER A / B", juce::dontSendNotification);
         mixerLabel.setJustificationType(juce::Justification::centred);
         mixerLabel.setJustificationType(juce::Justification::centred);
         addAndMakeVisible(mixerLabel);
@@ -1908,7 +1915,10 @@ public:
         renderScratchDeck(scratchA, 0, info.numSamples);
         renderScratchDeck(scratchB, 1, info.numSamples);
 
-        const float blend = static_cast<float>(crossfader.getValue());
+        const float blend = crossPosition.load(std::memory_order_relaxed);
+        const auto curve = crossCurveExponent.load(std::memory_order_relaxed);
+        const float crossA = crossGain(1.0f - blend, curve);
+        const float crossB = crossGain(blend, curve);
         applyThreeBandEQ(scratchA, info.numSamples,
                          static_cast<float>(eqLowA.getValue()),
                          static_cast<float>(eqMidA.getValue()),
@@ -1934,10 +1944,10 @@ public:
         if (cuePrimingB.load(std::memory_order_acquire) || stemMuteGateB.load() || (stemsActiveB.load() && !stemEnabledB[0].load() && !stemEnabledB[1].load()))
             scratchB.clear(0, info.numSamples);
 
-        const float gainA = (1.0f - blend) * static_cast<float>(volumeA.getValue())
+        const float gainA = crossA * static_cast<float>(volumeA.getValue())
                          * static_cast<float>(channelFaderA.getValue())
                          * static_cast<float>(masterFader.getValue());
-        const float gainB = blend * static_cast<float>(volumeB.getValue())
+        const float gainB = crossB * static_cast<float>(volumeB.getValue())
                          * static_cast<float>(channelFaderB.getValue())
                          * static_cast<float>(masterFader.getValue());
 
@@ -2504,7 +2514,8 @@ public:
         // on the mixer panel rather than on the full application window.
         const int crossfaderWidth = juce::jmin(220, mixerW - 56);
         const int crossfaderX = mixerX + (mixerW - crossfaderWidth) / 2;
-        mixerLabel.setBounds(mixerX + 12, my(658), mixerW - 24, mh(18));
+        mixerLabel.setBounds(mixerX + 8, my(658), (mixerW - 16) / 2, mh(18));
+        crossCurveButton.setBounds(mixerX + mixerW / 2, my(657), mixerW / 2 - 8, mh(20));
         mixerLabel.setJustificationType(juce::Justification::centred);
         crossfader.setBounds(crossfaderX, my(674), crossfaderWidth, mh(20));
         // Keep the diagnostic in the clear strip above the deck panels.
@@ -2599,6 +2610,10 @@ private:
     juce::TextButton stopB{"STOP"};
     juce::Label trackA, trackB;
     juce::Slider crossfader, seekA, seekB, volumeA, volumeB;
+    juce::TextButton crossCurveButton;
+    std::atomic<float> crossPosition{0.5f}, crossCurveExponent{1.0f};
+    int crossCurveMode = 3;
+    float crossCustomExponent = 1.0f;
     juce::Slider pitchA, pitchB;
     juce::Label pitchLabelA, pitchLabelB, pitchValueA, pitchValueB, bpmLabelA, bpmLabelB;
     juce::ComboBox pitchRangeA, pitchRangeB;
@@ -3716,6 +3731,94 @@ private:
         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
             + ": retorno CUE en segundo plano.",
             juce::dontSendNotification);
+    }
+
+    static float crossGain(float x, float exponent)
+    {
+        x = juce::jlimit(0.0f, 1.0f, x);
+        if (x <= 0.0f || x >= 1.0f) return x;
+        return std::pow(x, exponent);
+    }
+
+    juce::File crossCurveFile() const
+    {
+        return midiMappingFile().getSiblingFile("crossfader-curve.txt");
+    }
+
+    void applyCrossfaderCurve(int mode, float custom, bool save)
+    {
+        crossCurveMode = juce::jlimit(1, 3, mode);
+        crossCustomExponent = juce::jlimit(0.05f, 1.0f, custom);
+        const float exponent = crossCurveMode == 1 ? 0.65f : crossCurveMode == 2 ? 0.05f : crossCustomExponent;
+        crossCurveExponent.store(exponent);
+        crossCurveButton.setButtonText(crossCurveMode == 1 ? "CURVA: SMOOTH" : crossCurveMode == 2 ? "CURVA: SHARP" : "CURVA: AJUSTABLE");
+        if (save) crossCurveFile().replaceWithText(juce::String(crossCurveMode) + "\n" + juce::String(crossCustomExponent, 3));
+    }
+
+    void loadCrossfaderCurve()
+    {
+        const auto f = crossCurveFile();
+        if (f.existsAsFile())
+        {
+            auto lines = juce::StringArray::fromLines(f.loadFileAsString());
+            if (lines.size() >= 2) { applyCrossfaderCurve(lines[0].getIntValue(), lines[1].getFloatValue(), false); return; }
+        }
+        applyCrossfaderCurve(3, 1.0f, false);
+    }
+
+    void showCrossfaderCurve()
+    {
+        // Non-modal controls, safe callbacks and immediate audible preview.
+        auto* content = new juce::Component();
+        content->setSize(420, 166);
+        auto* mode = new juce::ComboBox();
+        auto* amount = new juce::Slider();
+        auto* label = new juce::Label();
+        content->addAndMakeVisible(mode);
+        content->addAndMakeVisible(amount);
+        content->addAndMakeVisible(label);
+        mode->setBounds(20, 18, 380, 32);
+        mode->addItem("SMOOTH - mezcla progresiva", 1);
+        mode->addItem("SHARP - corte rapido", 2);
+        mode->addItem("AJUSTABLE - curva personalizada", 3);
+        mode->setSelectedId(crossCurveMode, juce::dontSendNotification);
+        label->setBounds(20, 60, 380, 28);
+        label->setText("Suave / lineal   <---->   corte rapido", juce::dontSendNotification);
+        label->setJustificationType(juce::Justification::centred);
+        amount->setBounds(20, 92, 380, 38);
+        amount->setSliderStyle(juce::Slider::LinearHorizontal);
+        amount->setRange(0.0, 100.0, 1.0);
+        amount->setTextBoxStyle(juce::Slider::TextBoxRight, false, 55, 24);
+        amount->setValue((1.0 - crossCustomExponent) / 0.95 * 100.0, juce::dontSendNotification);
+        amount->setEnabled(crossCurveMode == 3);
+        juce::Component::SafePointer<DJStudioRB> safe(this);
+        mode->onChange = [safe, mode, amount] {
+            amount->setEnabled(mode->getSelectedId() == 3);
+            if (safe != nullptr) safe->applyCrossfaderCurve(mode->getSelectedId(), 1.0f - 0.95f * static_cast<float>(amount->getValue()/100.0), true);
+        };
+        amount->onValueChange = [safe, mode, amount] {
+            if (safe != nullptr && mode->getSelectedId() == 3)
+                safe->applyCrossfaderCurve(3, 1.0f - 0.95f * static_cast<float>(amount->getValue()/100.0), true);
+        };
+        // Component children are not automatically owned by Component.
+        struct CurveDialogContent : juce::Component
+        {
+            std::unique_ptr<juce::Component> body;
+            std::unique_ptr<juce::ComboBox> mode;
+            std::unique_ptr<juce::Slider> amount;
+            std::unique_ptr<juce::Label> label;
+            CurveDialogContent(juce::Component* b, juce::ComboBox* m, juce::Slider* a, juce::Label* l)
+                : body(b), mode(m), amount(a), label(l)
+            { setSize(420,166); addAndMakeVisible(*body); body->setBounds(getLocalBounds()); }
+        };
+        juce::DialogWindow::LaunchOptions options;
+        options.content.setOwned(new CurveDialogContent(content, mode, amount, label));
+        options.dialogTitle = "CROSSFADER - CURVA";
+        options.dialogBackgroundColour = juce::Colour(18,24,33);
+        options.escapeKeyTriggersCloseButton = true;
+        options.useNativeTitleBar = true;
+        options.resizable = false;
+        options.launchAsync();
     }
 
     void showAudioSettings()
