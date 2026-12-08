@@ -447,7 +447,7 @@ private:
 
             const double basePitch = requestedPercent.load();
             const double bend = jogPercent.load();
-            const double pitch = juce::jlimit(-28.0, 28.0, basePitch + bend);
+            const double pitch = juce::jlimit(-30.0, 30.0, basePitch + bend);
             const bool locked = preservePitch.load();
             // Keep the KEY LOCK processing path active even at 0% pitch.
             // Switching from the clean resampler to SoundTouch at the first
@@ -495,7 +495,10 @@ private:
                 {
                     // Slew tempo ratio smoothly on the worker thread. Rubber Band
                     // supports real-time ratio changes without restarting its state.
-                    appliedPercent += juce::jlimit(-0.10, 0.10, difference);
+                    // Jog targets are already smoothed by the control thread. A slow 0.10%
+                    // step would swallow a short platter gesture before it becomes audible.
+                    const double maxStep = 1.8;
+                    appliedPercent += juce::jlimit(-maxStep, maxStep, difference);
                     if (rubberBand != nullptr)
                         rubberBand->setTimeRatio(1.0 / (1.0 + appliedPercent / 100.0));
                 }
@@ -2574,6 +2577,9 @@ private:
     std::atomic<int> midiJogDeltaA{ 0 }, midiJogDeltaB{ 0 };
     double jogBendA = 0.0, jogBendB = 0.0;
     double jogBendUntilA = 0.0, jogBendUntilB = 0.0;
+    double jogTargetA = 0.0, jogTargetB = 0.0;
+    double jogUpdateA = 0.0, jogUpdateB = 0.0;
+    double jogTickA = 0.0, jogTickB = 0.0;
     std::atomic<float> midiDeckBLevel{ 1.0f };
     std::atomic<bool> midiDeckBLevelRequest{ false };
     juce::TextButton headphoneCueAButton{ "CUE A" }, headphoneCueBButton{ "CUE B" };
@@ -3569,22 +3575,51 @@ private:
     {
         auto& transport = deck == 0 ? transportA : transportB;
         auto& bend = deck == 0 ? jogBendA : jogBendB;
+        auto& target = deck == 0 ? jogTargetA : jogTargetB;
         auto& until = deck == 0 ? jogBendUntilA : jogBendUntilB;
+        auto& last = deck == 0 ? jogUpdateA : jogUpdateB;
+        auto& tick = deck == 0 ? jogTickA : jogTickB;
         auto& source = deck == 0 ? pitchSourceA : pitchSourceB;
         const double base = -(deck == 0 ? pitchA.getValue() : pitchB.getValue());
-        const bool locked = deck == 0 ? keyLockA.getToggleState() : keyLockB.getToggleState();
         const double now = juce::Time::getMillisecondCounterHiRes();
+        const double dt = last > 0.0 ? juce::jlimit(1.0, 100.0, now-last) : 16.7;
+        last = now;
         const bool playing = transport.isPlaying() && !(deck == 0 ? cuePrimingA.load() || cueReadyA : cuePrimingB.load() || cueReadyB);
         const double previous = bend;
-        if (!playing) { bend = 0.0; if (delta != 0 && transport.getLengthInSeconds() > 0.0) { nudgeDeck(deck, delta * 0.025); source.resetStream(); } }
-        else if (delta != 0) { bend = juce::jlimit(-12.0, 12.0, delta > 0 ? 5.0 + delta * 1.5 : -5.0 + delta * 1.5); until = now + 350.0; }
-        else if (now >= until) bend = 0.0;
-        if (previous != bend)
+        if (!playing)
+        {
+            bend = target = 0.0;
+            tick = until = 0.0;
+            if (delta != 0 && transport.getLengthInSeconds() > 0.0)
+            {
+                nudgeDeck(deck, delta * 0.025);
+                source.resetStream();
+            }
+        }
+        else
+        {
+            if (delta != 0)
+            {
+                // Relative encoder counts per second, with a short adaptive hold.
+                // Slow single ticks make small adjustments; fast spins give more bend.
+                const double interval = tick > 0.0 ? juce::jlimit(12.0, 100.0, now-tick) : dt;
+                tick = now;
+                const double speed = delta * 1000.0 / interval;
+                const double requested = juce::jlimit(-14.0,14.0,speed * 0.065);
+                target = requested;
+                until = now + juce::jlimit(45.0,110.0,interval * 1.6);
+            }
+            else if(now >= until) target = 0.0;
+            const double tau = target == 0.0 ? 24.0 : 12.0;
+            bend += (target-bend) * (1.0-std::exp(-dt/tau));
+            if(std::abs(bend)<0.02 && target==0.0) bend=0.0;
+        }
+        if (std::abs(previous-bend)>0.0001)
         {
             source.setJogBend(bend);
             auto& label = deck == 0 ? bpmLabelA : bpmLabelB;
             const double bpm = deck == 0 ? detectedBpmA : detectedBpmB;
-            if (bpm > 0.0) label.setText("BPM: " + juce::String(bpm, 1) + " | ACTUAL: " + juce::String(bpm * (1.0 + juce::jlimit(-28.0,28.0,base+bend)/100.0),1) + (bend != 0.0 ? " | BEND" : ""), juce::dontSendNotification);
+            if (bpm > 0.0) label.setText("BPM: " + juce::String(bpm, 1) + " | ACTUAL: " + juce::String(bpm * (1.0 + juce::jlimit(-30.0,30.0,base+bend)/100.0),1) + (bend != 0.0 ? " | BEND" : ""), juce::dontSendNotification);
         }
     }
 
