@@ -1010,6 +1010,7 @@ public:
         buffer = std::move(audio);
         durationSeconds = juce::jmax(0.1, duration);
         buildRgbWaveform();
+        beatOffset = 0.0;
         repaint();
     }
 
@@ -1018,6 +1019,40 @@ public:
         playhead = juce::jlimit(0.0, 1.0, normalizedPosition);
         repaint();
     }
+
+    void setZoom(double seconds) { windowSeconds = seconds; repaint(); }
+    void setDeckName(const juce::String& name) { deckName = name; }
+    void setBeatGrid(double bpm)
+    {
+        gridBpm = bpm; beatOffset = 0.0;
+        if (bpm < 40.0 || bpm > 300.0 || rgbBins.size() < 2) return;
+        // Estimate beat phase by folding positive amplitude onsets into a beat.
+        // This is an approximate periodic grid, not a verified downbeat analysis.
+        std::array<double, 64> scores{};
+        const double beat = 60.0 / bpm;
+        const double step = durationSeconds / rgbBins.size();
+        const size_t count = juce::jmin(rgbBins.size(), static_cast<size_t>(60.0 / step));
+        for (size_t i=1; i<count; ++i)
+        {
+            const double onset = juce::jmax(0.0f, rgbBins[i].amplitude-rgbBins[i-1].amplitude);
+            const int phase = juce::jlimit(0,63,static_cast<int>(std::fmod(i*step,beat)*64.0/beat));
+            scores[static_cast<size_t>(phase)] += onset;
+        }
+        int best = 0; double maxScore = -1.0;
+        for(int i=0;i<64;++i)
+        {
+            const double score=scores[i]+0.5*(scores[(i+63)%64]+scores[(i+1)%64]);
+            if(score>maxScore) { maxScore=score; best=i; }
+        }
+        beatOffset = best*beat/64.0;
+        repaint();
+    }
+    void setMarkers(double cue, const double* hotCues)
+    {
+        cueSeconds = cue;
+        for(int i=0;i<8;++i) hotCueSeconds[i]=hotCues[i];
+    }
+    void setTempoRatio(double ratio) { tempoRatio = juce::jlimit(0.5,1.5,ratio); }
 
     // Loop markers use the same normalized timeline as the scrolling RGB waveform.
     void setLoopRegion(bool enabled, double startSeconds, double endSeconds)
@@ -1055,7 +1090,7 @@ public:
 
         // Show a moving 12-second window. The audio waveform scrolls beneath
         // a fixed playhead, like a DJ performance display.
-        const double visibleSpan = juce::jmin(1.0, 12.0 / durationSeconds);
+        const double visibleSpan = windowSeconds * tempoRatio / durationSeconds;
         const double samplesPerPixel = visibleSpan / juce::jmax(1, getWidth() - 12);
         const int columns = juce::jmax(1, getWidth() - 12);
         const float halfHeight = juce::jmax(3.0f, area.getHeight() * 0.46f);
@@ -1098,6 +1133,37 @@ public:
             g.setColour(sample.colour);
             g.drawLine(px, centreY - h, px, centreY + h, 1.6f);
         }
+
+        // Shared screen time scale; both decks use the same pixels per playback second.
+        if(gridBpm >= 40.0 && gridBpm <= 300.0)
+        {
+            const double beat = 60.0/gridBpm;
+            const double start = (centrePosition-visibleSpan*0.5)*durationSeconds;
+            const double end = (centrePosition+visibleSpan*0.5)*durationSeconds;
+            const int first = static_cast<int>(std::ceil((juce::jmax(0.0,start)-beatOffset)/beat));
+            const int last = static_cast<int>(std::floor((juce::jmin(durationSeconds,end)-beatOffset)/beat));
+            for(int k=first;k<=last;++k)
+            {
+                const float x=waveformLeft+columns*0.5f+static_cast<float>(((beatOffset+k*beat)/durationSeconds-centrePosition)/samplesPerPixel);
+                g.setColour(juce::Colours::white.withAlpha(k%4==0?0.40f:0.19f));
+                g.drawLine(x,area.getY()+2,x,area.getBottom()-2,k%4==0?1.4f:0.7f);
+            }
+        }
+        auto marker = [&](double seconds,const juce::String& name,juce::Colour colour)
+        {
+            if(seconds<0 || seconds>durationSeconds) return;
+            const float x=waveformLeft+columns*0.5f+static_cast<float>((seconds/durationSeconds-centrePosition)/samplesPerPixel);
+            if(x<waveformLeft || x>waveformRight) return;
+            g.setColour(colour); g.drawLine(x,area.getY()+2,x,area.getBottom()-2,1.4f);
+            g.setFont(juce::Font(10.0f,juce::Font::bold));
+            g.drawText(name,juce::Rectangle<float>(x+2,area.getBottom()-15,48,13),juce::Justification::centredLeft,false);
+        };
+        marker(cueSeconds,"CUE",juce::Colour(255,200,70));
+        for(int i=0;i<8;++i) marker(hotCueSeconds[i],"H"+juce::String(i+1),juce::Colour(100,240,175));
+        g.setColour(juce::Colour(12,19,29).withAlpha(0.85f));
+        g.fillRoundedRectangle(8.0f,4.0f,58.0f,16.0f,3.0f);
+        g.setColour(juce::Colours::white); g.setFont(juce::Font(11.0f,juce::Font::bold));
+        g.drawText(deckName,8,4,58,16,juce::Justification::centred,false);
 
         // Draw IN/OUT boundaries over the waveform, aligned to its scrolling timeline.
         if (loopVisible)
@@ -1197,6 +1263,9 @@ private:
     std::vector<RgbBin> rgbBins;
     double playhead = 0.0;
     double durationSeconds = 1.0;
+    double windowSeconds = 6.0, tempoRatio = 1.0, gridBpm = 0.0, beatOffset = 0.0, cueSeconds = 0.0;
+    double hotCueSeconds[8] = {-1,-1,-1,-1,-1,-1,-1,-1};
+    juce::String deckName;
     double loopStart = 0.0, loopEnd = 0.0;
     bool loopVisible = false;
 };
@@ -1680,6 +1749,11 @@ public:
         addAndMakeVisible(vuMeterB);
         addAndMakeVisible(waveformA);
         addAndMakeVisible(waveformB);
+        waveformA.setDeckName("DECK A"); waveformB.setDeckName("DECK B");
+        waveformZoom.addItem("ZOOM 3 s",1); waveformZoom.addItem("ZOOM 6 s",2); waveformZoom.addItem("ZOOM 12 s",3);
+        waveformZoom.setSelectedId(2,juce::dontSendNotification);
+        waveformZoom.onChange=[this] { const double seconds=waveformZoom.getSelectedId()==1?3.0:waveformZoom.getSelectedId()==3?12.0:6.0; waveformA.setZoom(seconds); waveformB.setZoom(seconds); };
+        addAndMakeVisible(waveformZoom);
         for (auto* label : { &channelLabelA, &channelLabelB, &masterLabel })
         {
             label->setJustificationType(juce::Justification::centred);
@@ -2366,8 +2440,9 @@ public:
         deckB.setBounds(deckBX, deckY, deckW, deckH);
 
         // Large dual RGB waveforms span the top, like a two-deck performance view.
-        waveformA.setBounds(margin, 105, w - 2 * margin, 58);
-        waveformB.setBounds(margin, 169, w - 2 * margin, 58);
+        waveformZoom.setBounds(w-margin-125,76,125,24);
+        waveformA.setBounds(margin, 105, w - 2 * margin, 48);
+        waveformB.setBounds(margin, 155, w - 2 * margin, 48);
 
         // Track title, elapsed/total time and seek bar sit above the deck controls.
         const int bottom = h - 18;
@@ -2562,6 +2637,7 @@ private:
     std::atomic<int> clipHoldTicks{ 0 };
     VUMeter vuMeterA, vuMeterB;
     WaveformDisplay waveformA, waveformB;
+    juce::ComboBox waveformZoom;
     std::atomic<float> meterLevelA{ 0.0f }, meterLevelB{ 0.0f };
     juce::Label eqLabelLowA, eqLabelMidA, eqLabelHighA, eqLabelLowB, eqLabelMidB, eqLabelHighB;
     juce::Label filterLabelA, filterLabelB, channelLabelGainA, channelLabelGainB;
@@ -3454,6 +3530,10 @@ private:
             ? cuePositionA : transportA.getCurrentPosition();
         const double displayPositionB = (cuePrimingB.load() || cueReadyB)
             ? cuePositionB : transportB.getCurrentPosition();
+        waveformA.setTempoRatio(1.0+(-pitchA.getValue()+jogBendA)/100.0);
+        waveformB.setTempoRatio(1.0+(-pitchB.getValue()+jogBendB)/100.0);
+        waveformA.setMarkers(cuePositionA,hotCuePositionsA);
+        waveformB.setMarkers(cuePositionB,hotCuePositionsB);
         waveformA.setPlayhead(lengthA > 0.0 ? displayPositionA / lengthA : 0.0);
         waveformB.setPlayhead(lengthB > 0.0 ? displayPositionB / lengthB : 0.0);
         waveformA.setLoopRegion(loopEnabledA, loopInA, loopOutA);
@@ -4343,6 +4423,7 @@ private:
                     juce::String(detectedBpmA * (1.0 - pitchA.getValue() / 100.0), 1)
                 : "BPM: no detectado", juce::dontSendNotification);
             waveformA.setAudio(decodedAudio, static_cast<double>(decodedSamples) / sourceSampleRate);
+            waveformA.setBeatGrid(detectedBpmA);
             waveformA.setPlayhead(0.0);
             playA.setButtonText("PLAY");
         }
@@ -4375,6 +4456,7 @@ private:
                     juce::String(detectedBpmB * (1.0 - pitchB.getValue() / 100.0), 1)
                 : "BPM: no detectado", juce::dontSendNotification);
             waveformB.setAudio(decodedAudio, static_cast<double>(decodedSamples) / sourceSampleRate);
+            waveformB.setBeatGrid(detectedBpmB);
             waveformB.setPlayhead(0.0);
             playB.setButtonText("PLAY");
         }
