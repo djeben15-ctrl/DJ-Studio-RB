@@ -149,6 +149,8 @@ public:
         notify();
     }
 
+    void setJogBend(double percent) { jogPercent.store(percent); notify(); }
+
     // Call after a track load, jump, loop or jog seek.
     void resetStream()
     {
@@ -275,6 +277,7 @@ private:
     juce::AudioBuffer<float> ringBuffer, inputBuffer, rubberBandOutput;
     juce::AbstractFifo outputFifo;
      std::atomic<double> requestedPercent{0.0};
+    std::atomic<double> jogPercent{0.0};
     std::atomic<bool> preservePitch{true};
     std::atomic<unsigned int> resetRequest{0}, resetAck{0};
     std::atomic<int> underrunCount{0};
@@ -442,7 +445,9 @@ private:
                 continue;
             }
 
-            const double pitch = requestedPercent.load();
+            const double basePitch = requestedPercent.load();
+            const double bend = jogPercent.load();
+            const double pitch = juce::jlimit(-28.0, 28.0, basePitch + bend);
             const bool locked = preservePitch.load();
             // Keep the KEY LOCK processing path active even at 0% pitch.
             // Switching from the clean resampler to SoundTouch at the first
@@ -453,7 +458,8 @@ private:
             // At 0% pitch, KEY LOCK has nothing to correct. Bypass Rubber Band
             // entirely so CUE can seek and refill its short audio cushion using
             // the lightweight resampler instead of waiting for time-stretch startup.
-            const int mode = (locked && std::abs(pitch) >= 0.01) ? 1 : 0;
+            // Keep the DSP path tied to the base tempo, not momentary jog ticks.
+            const int mode = (locked && std::abs(basePitch) >= 0.01) ? 1 : 0;
             if (currentMode != mode)
             {
                 const int previousMode = currentMode;
@@ -1530,8 +1536,8 @@ public:
         setupPitchOptions(pitchRangeB, keyLockB);
         pitchRangeA.onChange = [this] { pitchA.setRange(-pitchRangeA.getSelectedId(), pitchRangeA.getSelectedId(), 0.1); };
         pitchRangeB.onChange = [this] { pitchB.setRange(-pitchRangeB.getSelectedId(), pitchRangeB.getSelectedId(), 0.1); };
-        keyLockA.onClick = [this] { pitchSourceA.setPitchPercent(pitchA.getValue(), keyLockA.getToggleState()); };
-        keyLockB.onClick = [this] { pitchSourceB.setPitchPercent(pitchB.getValue(), keyLockB.getToggleState()); };
+        keyLockA.onClick = [this] { pitchSourceA.setPitchPercent(-pitchA.getValue(), keyLockA.getToggleState()); };
+        keyLockB.onClick = [this] { pitchSourceB.setPitchPercent(-pitchB.getValue(), keyLockB.getToggleState()); };
 
         auto setupBpmLabel = [this](juce::Label& label)
         {
@@ -1837,8 +1843,8 @@ public:
     {
         pitchSourceA.prepareToPlay(samplesPerBlockExpected, sampleRate);
         pitchSourceB.prepareToPlay(samplesPerBlockExpected, sampleRate);
-        pitchSourceA.setPitchPercent(pitchA.getValue(), keyLockA.getToggleState());
-        pitchSourceB.setPitchPercent(pitchB.getValue(), keyLockB.getToggleState());
+        pitchSourceA.setPitchPercent(-pitchA.getValue(), keyLockA.getToggleState());
+        pitchSourceB.setPitchPercent(-pitchB.getValue(), keyLockB.getToggleState());
         outputSampleRate = sampleRate;
         lowAlpha = 1.0f - std::exp(-2.0f * juce::MathConstants<float>::pi * 250.0f / static_cast<float>(sampleRate));
         midAlpha = 1.0f - std::exp(-2.0f * juce::MathConstants<float>::pi * 4000.0f / static_cast<float>(sampleRate));
@@ -2084,6 +2090,13 @@ public:
                 pendingMidiLearnCapture.store(true);
                 midiLearnArmed.store(false);
             }
+            return;
+        }
+        // Route the hardware platter before ordinary CC assignments, which may shadow it.
+        if (cc && (rawStatus == 176 || rawStatus == 177) && (rawData1 == 34 || rawData1 == 36))
+        {
+            if (rawData2 > 0 && rawData2 != 64)
+                (rawStatus == 176 ? midiJogDeltaA : midiJogDeltaB).fetch_add(rawData2 - 64);
             return;
         }
         juce::String mappedAction;
@@ -3568,10 +3581,10 @@ private:
         else if (now >= until) bend = 0.0;
         if (previous != bend)
         {
-            source.setPitchPercent(base + bend, locked);
+            source.setJogBend(bend);
             auto& label = deck == 0 ? bpmLabelA : bpmLabelB;
             const double bpm = deck == 0 ? detectedBpmA : detectedBpmB;
-            if (bpm > 0.0) label.setText("BPM: " + juce::String(bpm, 1) + " | ACTUAL: " + juce::String(bpm * (1.0 + juce::jlimit(-16.0,16.0,base+bend)/100.0),1) + (bend != 0.0 ? " | BEND" : ""), juce::dontSendNotification);
+            if (bpm > 0.0) label.setText("BPM: " + juce::String(bpm, 1) + " | ACTUAL: " + juce::String(bpm * (1.0 + juce::jlimit(-28.0,28.0,base+bend)/100.0),1) + (bend != 0.0 ? " | BEND" : ""), juce::dontSendNotification);
         }
     }
 
