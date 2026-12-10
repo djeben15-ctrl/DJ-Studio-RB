@@ -1103,7 +1103,7 @@ public:
 
         // Show a moving 12-second window. The audio waveform scrolls beneath
         // a fixed playhead, like a DJ performance display.
-        const double visibleSpan = windowSeconds * tempoRatio / durationSeconds;
+        const double visibleSpan = windowSeconds / durationSeconds; // Keep waveform scale fixed; jog bend moves the playhead through the track, never stretches the waveform.
         const double samplesPerPixel = visibleSpan / juce::jmax(1, getWidth() - 12);
         const int columns = juce::jmax(1, getWidth() - 12);
         const float halfHeight = juce::jmax(3.0f, area.getHeight() * 0.46f);
