@@ -3711,10 +3711,9 @@ private:
         }
         if (std::abs(previous-bend)>0.0001)
         {
+            // Pitch Bend changes only the transient playback rate.
+            // Keep the displayed detected/tempo BPM independent from jog correction.
             source.setJogBend(bend);
-            auto& label = deck == 0 ? bpmLabelA : bpmLabelB;
-            const double bpm = deck == 0 ? detectedBpmA : detectedBpmB;
-            if (bpm > 0.0) label.setText("BPM: " + juce::String(bpm, 1) + " | ACTUAL: " + juce::String(bpm * (1.0 + juce::jlimit(-30.0,30.0,base+bend)/100.0),1) + (bend != 0.0 ? " | BEND" : ""), juce::dontSendNotification);
         }
     }
 
