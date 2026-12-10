@@ -104,6 +104,7 @@ public:
     {
         stopThread(3000);
         outputFifo.reset();
+        sampleRateHz = sampleRate;
         ringBuffer.setSize(2, fifoCapacity, false, true, true);
         inputBuffer.setSize(2, 2048, false, true, true);
         rubberBandOutput.setSize(2, 8192, false, true, true);
@@ -150,6 +151,17 @@ public:
     }
 
     void setJogBend(double percent) { jogPercent.store(percent); notify(); }
+
+    // Position of the audio currently reaching the speakers, not the renderer's
+    // read-ahead position. The renderer fills this FIFO ahead of playback.
+    double getAudiblePosition() const
+    {
+        const double rate = 1.0 + (requestedPercent.load(std::memory_order_relaxed)
+                                  + jogPercent.load(std::memory_order_relaxed)) / 100.0;
+        const double queuedSeconds = sampleRateHz > 0.0
+            ? static_cast<double>(outputFifo.getNumReady()) / sampleRateHz : 0.0;
+        return juce::jmax(0.0, transport.getCurrentPosition() - queuedSeconds * rate);
+    }
 
     // Call after a track load, jump, loop or jog seek.
     void resetStream()
@@ -276,6 +288,7 @@ private:
     std::unique_ptr<RubberBand::RubberBandStretcher> rubberBand;
     juce::AudioBuffer<float> ringBuffer, inputBuffer, rubberBandOutput;
     juce::AbstractFifo outputFifo;
+    double sampleRateHz = 0.0;
      std::atomic<double> requestedPercent{0.0};
     std::atomic<double> jogPercent{0.0};
     std::atomic<bool> preservePitch{true};
@@ -3527,9 +3540,9 @@ private:
         const double lengthA = transportA.getLengthInSeconds();
         const double lengthB = transportB.getLengthInSeconds();
         const double displayPositionA = (cuePrimingA.load() || cueReadyA)
-            ? cuePositionA : transportA.getCurrentPosition();
+            ? cuePositionA : pitchSourceA.getAudiblePosition();
         const double displayPositionB = (cuePrimingB.load() || cueReadyB)
-            ? cuePositionB : transportB.getCurrentPosition();
+            ? cuePositionB : pitchSourceB.getAudiblePosition();
         waveformA.setTempoRatio(1.0+(-pitchA.getValue()+jogBendA)/100.0);
         waveformB.setTempoRatio(1.0+(-pitchB.getValue()+jogBendB)/100.0);
         waveformA.setMarkers(cuePositionA,hotCuePositionsA);
