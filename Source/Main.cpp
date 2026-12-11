@@ -1158,8 +1158,28 @@ public:
             for(int k=first;k<=last;++k)
             {
                 const float x=waveformLeft+columns*0.5f+static_cast<float>(((beatOffset+k*beat)/durationSeconds-centrePosition)/samplesPerPixel);
-                g.setColour(juce::Colours::white.withAlpha(k%4==0?0.40f:0.19f));
-                g.drawLine(x,area.getY()+2,x,area.getBottom()-2,k%4==0?1.4f:0.7f);
+                // Serato-inspired beat-point lane: a small marker for each beat,
+                // and a larger numbered downbeat marker for beat 1 of each bar.
+                const bool downbeat = ((k % 4) + 4) % 4 == 0;
+                g.setColour(downbeat ? juce::Colour(255, 205, 75).withAlpha(0.98f)
+                                     : juce::Colour(225, 235, 245).withAlpha(0.88f));
+                const float dotY = area.getY() + 8.0f;
+                const float dotSize = downbeat ? 7.0f : 4.2f;
+                g.fillEllipse(x - dotSize * 0.5f, dotY - dotSize * 0.5f, dotSize, dotSize);
+                if (downbeat)
+                {
+                    g.setColour(juce::Colour(255, 205, 75).withAlpha(0.28f));
+                    g.drawLine(x, area.getY() + 13.0f, x, area.getBottom() - 2.0f, 1.0f);
+                    g.setColour(juce::Colour(255, 225, 155));
+                    g.setFont(juce::Font(8.0f, juce::Font::bold));
+                    g.drawText("1", juce::Rectangle<float>(x - 5.0f, dotY + 5.0f, 10.0f, 9.0f),
+                               juce::Justification::centred, false);
+                }
+                else
+                {
+                    g.setColour(juce::Colours::white.withAlpha(0.12f));
+                    g.drawLine(x, area.getY() + 13.0f, x, area.getBottom() - 2.0f, 0.55f);
+                }
             }
         }
         auto marker = [&](double seconds,const juce::String& name,juce::Colour colour)
