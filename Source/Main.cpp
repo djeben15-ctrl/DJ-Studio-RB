@@ -2192,12 +2192,31 @@ public:
             }
             return;
         }
-        // Route the hardware platter before ordinary CC assignments, which may shadow it.
-        if (cc && (rawStatus == 176 || rawStatus == 177) && (rawData1 == 34 || rawData1 == 36))
+        // Pioneer DDJ-RB MIDI protocol: Note 54 = platter touch;
+        // CC34 = platter rotation; CC33 = outer jog rim (pitch bend).
+        // MIDI channels 1/2 identify Deck A/B.
+        const int channel = message.getChannel();
+        const int deck = channel == 2 ? 1 : 0;
+        if ((channel == 1 || channel == 2) && message.isNoteOnOrOff()
+            && message.getNoteNumber() == 54)
         {
-            if (rawData2 > 0 && rawData2 != 64)
-                (rawStatus == 176 ? midiJogDeltaA : midiJogDeltaB).fetch_add(rawData2 - 64);
+            (deck == 0 ? midiScratchTouchA : midiScratchTouchB).store(message.isNoteOn());
             return;
+        }
+        if ((channel == 1 || channel == 2) && cc)
+        {
+            if (rawData1 == 34)
+            {
+                if (rawData2 != 0 && rawData2 != 64)
+                    (deck == 0 ? midiScratchDeltaA : midiScratchDeltaB).fetch_add(rawData2 - 64);
+                return;
+            }
+            if (rawData1 == 33)
+            {
+                if (rawData2 != 0 && rawData2 != 64)
+                    (deck == 0 ? midiJogDeltaA : midiJogDeltaB).fetch_add(rawData2 - 64);
+                return;
+            }
         }
         juce::String mappedAction;
         {
@@ -2675,6 +2694,10 @@ private:
     bool cueReadyA = false, cueReadyB = false;
     bool pendingPlayA = false, pendingPlayB = false;
     std::atomic<int> midiJogDeltaA{ 0 }, midiJogDeltaB{ 0 };
+    std::atomic<int> midiScratchDeltaA{ 0 }, midiScratchDeltaB{ 0 };
+    std::atomic<bool> midiScratchTouchA{ false }, midiScratchTouchB{ false };
+    bool midiScratchActiveA = false, midiScratchActiveB = false;
+    double midiScratchLastA = 0.0, midiScratchLastB = 0.0;
     double jogBendA = 0.0, jogBendB = 0.0;
     double jogBendUntilA = 0.0, jogBendUntilB = 0.0;
     double jogTargetA = 0.0, jogTargetB = 0.0;
@@ -3547,8 +3570,8 @@ private:
         waveformB.setTempoRatio(1.0+(-pitchB.getValue()+jogBendB)/100.0);
         waveformA.setMarkers(cuePositionA,hotCuePositionsA);
         waveformB.setMarkers(cuePositionB,hotCuePositionsB);
-        waveformA.setPlayhead(lengthA > 0.0 ? displayPositionA / lengthA : 0.0);
-        waveformB.setPlayhead(lengthB > 0.0 ? displayPositionB / lengthB : 0.0);
+        waveformA.setPlayhead(lengthA > 0.0 ? (scratchingA.load() ? scratchPositionA.load() : displayPositionA) / lengthA : 0.0);
+        waveformB.setPlayhead(lengthB > 0.0 ? (scratchingB.load() ? scratchPositionB.load() : displayPositionB) / lengthB : 0.0);
         waveformA.setLoopRegion(loopEnabledA, loopInA, loopOutA);
         waveformB.setLoopRegion(loopEnabledB, loopInB, loopOutB);
         if (loopEnabledA && loopOutA > loopInA && transportA.isPlaying()
@@ -3569,6 +3592,50 @@ private:
         const int jogDeltaB = midiJogDeltaB.exchange(0);
         updateJogBend(0, jogDeltaA);
         updateJogBend(1, jogDeltaB);
+
+        // Turn top-platter relative ticks into scratch velocity. The audio
+        // callback and waveform use the same scratch playhead position.
+        const double scratchNow = juce::Time::getMillisecondCounterHiRes();
+        auto updateMidiScratch = [this, scratchNow](int deck, bool& active, double& last)
+        {
+            auto& touch = deck == 0 ? midiScratchTouchA : midiScratchTouchB;
+            auto& delta = deck == 0 ? midiScratchDeltaA : midiScratchDeltaB;
+            auto& transport = deck == 0 ? transportA : transportB;
+            auto& position = deck == 0 ? scratchPositionA : scratchPositionB;
+            auto& speed = deck == 0 ? scratchSpeedA : scratchSpeedB;
+            auto& scratching = deck == 0 ? scratchingA : scratchingB;
+            auto& resume = deck == 0 ? jogResumePlaybackA : jogResumePlaybackB;
+            auto& pending = deck == 0 ? jogPendingPositionA : jogPendingPositionB;
+            auto& seek = deck == 0 ? jogSeekRequestedA : jogSeekRequestedB;
+            const bool held = touch.load();
+            const double length = transport.getLengthInSeconds();
+            if (held && !active && length > 0.0)
+            {
+                resume.store(transport.isPlaying());
+                position.store(deck == 0 ? pitchSourceA.getAudiblePosition() : pitchSourceB.getAudiblePosition());
+                speed.store(0.0);
+                scratching.store(true);
+                active = true;
+                last = scratchNow;
+            }
+            const int ticks = delta.exchange(0);
+            if (active && held)
+            {
+                const double dt = last > 0.0 ? juce::jlimit(4.0, 80.0, scratchNow-last) : 16.0;
+                last = scratchNow;
+                speed.store(juce::jlimit(-4.0, 4.0, ticks * 0.0025 / (dt / 1000.0)));
+            }
+            else if (active && !held)
+            {
+                speed.store(0.0);
+                pending.store(position.load());
+                seek.store(true);
+                active = false;
+                last = 0.0;
+            }
+        };
+        updateMidiScratch(0, midiScratchActiveA, midiScratchLastA);
+        updateMidiScratch(1, midiScratchActiveB, midiScratchLastB);
         if (midiDeckBLevelRequest.exchange(false))
             volumeB.setValue(midiDeckBLevel.load(), juce::dontSendNotification);
         if(midiPanel==nullptr) { midiLearnArmed.store(false); pendingMidiLearnCapture.store(false); }
