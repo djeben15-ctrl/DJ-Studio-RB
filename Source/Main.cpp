@@ -1765,6 +1765,7 @@ public:
         waveformA.setDeckName("DECK A"); waveformB.setDeckName("DECK B");
         waveformZoom.addItem("ZOOM 3 s",1); waveformZoom.addItem("ZOOM 6 s",2); waveformZoom.addItem("ZOOM 12 s",3);
         waveformZoom.setSelectedId(2,juce::dontSendNotification);
+        waveformZoom.setTooltip("Zoom compartido para cuadrar beats en Deck A y Deck B");
         waveformZoom.onChange=[this] { const double seconds=waveformZoom.getSelectedId()==1?3.0:waveformZoom.getSelectedId()==3?12.0:6.0; waveformA.setZoom(seconds); waveformB.setZoom(seconds); };
         addAndMakeVisible(waveformZoom);
         for (auto* label : { &channelLabelA, &channelLabelB, &masterLabel })
@@ -2473,8 +2474,8 @@ public:
 
         // Large dual RGB waveforms span the top, like a two-deck performance view.
         waveformZoom.setBounds(w-margin-125,76,125,24);
-        waveformA.setBounds(margin, 105, w - 2 * margin, 48);
-        waveformB.setBounds(margin, 155, w - 2 * margin, 48);
+        waveformA.setBounds(margin, 105, w - 2 * margin, 66);
+        waveformB.setBounds(margin, 173, w - 2 * margin, 66);
 
         // Track title, elapsed/total time and seek bar sit above the deck controls.
         const int bottom = h - 18;
