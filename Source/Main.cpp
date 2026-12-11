@@ -1039,25 +1039,39 @@ public:
     {
         gridBpm = bpm; beatOffset = 0.0;
         if (bpm < 40.0 || bpm > 300.0 || rgbBins.size() < 2) return;
-        // Estimate beat phase by folding positive amplitude onsets into a beat.
-        // This is an approximate periodic grid, not a verified downbeat analysis.
-        std::array<double, 64> scores{};
+        // Estimate beat phase from sharp energy onsets, not waveform peak levels.
+        // Score each candidate phase using the strongest local onset near each beat.
         const double beat = 60.0 / bpm;
-        const double step = durationSeconds / rgbBins.size();
+        const double step = durationSeconds / static_cast<double>(rgbBins.size());
         const size_t count = juce::jmin(rgbBins.size(), static_cast<size_t>(60.0 / step));
-        for (size_t i=1; i<count; ++i)
+        std::vector<double> onset(count, 0.0);
+        for (size_t i=2; i+2<count; ++i)
         {
-            const double onset = juce::jmax(0.0f, rgbBins[i].amplitude-rgbBins[i-1].amplitude);
-            const int phase = juce::jlimit(0,63,static_cast<int>(std::fmod(i*step,beat)*64.0/beat));
-            scores[static_cast<size_t>(phase)] += onset;
+            const double before = 0.5 * (rgbBins[i-1].amplitude + rgbBins[i-2].amplitude);
+            const double after = 0.5 * (rgbBins[i+1].amplitude + rgbBins[i+2].amplitude);
+            onset[i] = juce::jmax(0.0, static_cast<double>(rgbBins[i].amplitude) - before)
+                     + 0.25 * juce::jmax(0.0, static_cast<double>(rgbBins[i].amplitude) - after);
         }
-        int best = 0; double maxScore = -1.0;
-        for(int i=0;i<64;++i)
+        std::array<double, 128> scores{};
+        for (int phase=0; phase<128; ++phase)
         {
-            const double score=scores[i]+0.5*(scores[(i+63)%64]+scores[(i+1)%64]);
-            if(score>maxScore) { maxScore=score; best=i; }
+            const double offset = beat * phase / 128.0;
+            double score = 0.0;
+            for (double t=offset; t<static_cast<double>(count)*step; t+=beat)
+            {
+                const int centre = static_cast<int>(std::round(t/step));
+                double local = 0.0;
+                for (int d=-2; d<=2; ++d)
+                    if (centre+d>=0 && centre+d<static_cast<int>(count))
+                        local = juce::jmax(local,onset[static_cast<size_t>(centre+d)]);
+                score += local;
+            }
+            scores[static_cast<size_t>(phase)] = score;
         }
-        beatOffset = best*beat/64.0;
+        int best=0;
+        for(int i=1;i<128;++i)
+            if(scores[static_cast<size_t>(i)]>scores[static_cast<size_t>(best)]) best=i;
+        beatOffset = beat * best / 128.0;
         repaint();
     }
     void setMarkers(double cue, const double* hotCues)
@@ -1163,22 +1177,23 @@ public:
                 const bool downbeat = ((k % 4) + 4) % 4 == 0;
                 g.setColour(downbeat ? juce::Colour(255, 205, 75).withAlpha(0.98f)
                                      : juce::Colour(225, 235, 245).withAlpha(0.88f));
-                const float dotY = area.getY() + 8.0f;
+                // Keep beat points in a dedicated lower lane, clear of the waveform peaks.
+                const float dotY = area.getBottom() - 8.0f;
                 const float dotSize = downbeat ? 7.0f : 4.2f;
                 g.fillEllipse(x - dotSize * 0.5f, dotY - dotSize * 0.5f, dotSize, dotSize);
                 if (downbeat)
                 {
                     g.setColour(juce::Colour(255, 205, 75).withAlpha(0.28f));
-                    g.drawLine(x, area.getY() + 13.0f, x, area.getBottom() - 2.0f, 1.0f);
+                    g.drawLine(x, area.getBottom() - 14.0f, x, area.getBottom() - 2.0f, 1.0f);
                     g.setColour(juce::Colour(255, 225, 155));
                     g.setFont(juce::Font(8.0f, juce::Font::bold));
-                    g.drawText("1", juce::Rectangle<float>(x - 5.0f, dotY + 5.0f, 10.0f, 9.0f),
+                    g.drawText("1", juce::Rectangle<float>(x - 5.0f, dotY - 15.0f, 10.0f, 9.0f),
                                juce::Justification::centred, false);
                 }
                 else
                 {
                     g.setColour(juce::Colours::white.withAlpha(0.12f));
-                    g.drawLine(x, area.getY() + 13.0f, x, area.getBottom() - 2.0f, 0.55f);
+                    g.drawLine(x, area.getBottom() - 12.0f, x, area.getBottom() - 2.0f, 0.55f);
                 }
             }
         }
