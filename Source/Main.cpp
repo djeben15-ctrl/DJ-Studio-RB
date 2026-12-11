@@ -1039,39 +1039,45 @@ public:
     {
         gridBpm = bpm; beatOffset = 0.0;
         if (bpm < 40.0 || bpm > 300.0 || rgbBins.size() < 2) return;
-        // Estimate beat phase from sharp energy onsets, not waveform peak levels.
-        // Score each candidate phase using the strongest local onset near each beat.
+        // Detect the beat phase from actual waveform transients over the first
+        // 90 seconds. Use a smoothed peak envelope and score local attacks at
+        // each candidate beat position, rather than placing points from time zero.
         const double beat = 60.0 / bpm;
         const double step = durationSeconds / static_cast<double>(rgbBins.size());
-        const size_t count = juce::jmin(rgbBins.size(), static_cast<size_t>(60.0 / step));
+        const size_t count = juce::jmin(rgbBins.size(), static_cast<size_t>(90.0 / step));
+        if (count < 8) return;
         std::vector<double> onset(count, 0.0);
-        for (size_t i=2; i+2<count; ++i)
+        for (size_t i=3; i+3<count; ++i)
         {
-            const double before = 0.5 * (rgbBins[i-1].amplitude + rgbBins[i-2].amplitude);
-            const double after = 0.5 * (rgbBins[i+1].amplitude + rgbBins[i+2].amplitude);
-            onset[i] = juce::jmax(0.0, static_cast<double>(rgbBins[i].amplitude) - before)
-                     + 0.25 * juce::jmax(0.0, static_cast<double>(rgbBins[i].amplitude) - after);
+            const double localFloor = (rgbBins[i-3].amplitude + rgbBins[i-2].amplitude
+                                     + rgbBins[i-1].amplitude) / 3.0;
+            const double attack = juce::jmax(0.0, static_cast<double>(rgbBins[i].amplitude) - localFloor);
+            const double peak = juce::jmax(0.0, static_cast<double>(rgbBins[i].amplitude)
+                                             - 0.5 * (rgbBins[i+1].amplitude + rgbBins[i+2].amplitude));
+            onset[i] = attack + 0.35 * peak;
         }
-        std::array<double, 128> scores{};
-        for (int phase=0; phase<128; ++phase)
+        std::array<double, 256> scores{};
+        for (int phase=0; phase<256; ++phase)
         {
-            const double offset = beat * phase / 128.0;
+            const double offset = beat * phase / 256.0;
             double score = 0.0;
+            int hits = 0;
             for (double t=offset; t<static_cast<double>(count)*step; t+=beat)
             {
                 const int centre = static_cast<int>(std::round(t/step));
                 double local = 0.0;
-                for (int d=-2; d<=2; ++d)
+                for (int d=-3; d<=3; ++d)
                     if (centre+d>=0 && centre+d<static_cast<int>(count))
-                        local = juce::jmax(local,onset[static_cast<size_t>(centre+d)]);
+                        local = juce::jmax(local, onset[static_cast<size_t>(centre+d)]);
                 score += local;
+                ++hits;
             }
-            scores[static_cast<size_t>(phase)] = score;
+            scores[static_cast<size_t>(phase)] = hits > 0 ? score / hits : 0.0;
         }
-        int best=0;
-        for(int i=1;i<128;++i)
-            if(scores[static_cast<size_t>(i)]>scores[static_cast<size_t>(best)]) best=i;
-        beatOffset = beat * best / 128.0;
+        int best = 0;
+        for (int i=1; i<256; ++i)
+            if (scores[static_cast<size_t>(i)] > scores[static_cast<size_t>(best)]) best = i;
+        beatOffset = beat * best / 256.0;
         repaint();
     }
     void setMarkers(double cue, const double* hotCues)
@@ -2509,8 +2515,9 @@ public:
 
         // Large dual RGB waveforms span the top, like a two-deck performance view.
         waveformZoom.setBounds(w-margin-125,76,125,24);
-        waveformA.setBounds(margin, 105, w - 2 * margin, 66);
-        waveformB.setBounds(margin, 173, w - 2 * margin, 66);
+        // Deck B above, Deck A below: match the requested VirtualDJ-style layout.
+        waveformB.setBounds(margin, 105, w - 2 * margin, 66);
+        waveformA.setBounds(margin, 173, w - 2 * margin, 66);
 
         // Track title, elapsed/total time and seek bar sit above the deck controls.
         const int bottom = h - 18;
