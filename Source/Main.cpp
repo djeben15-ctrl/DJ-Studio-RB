@@ -1183,23 +1183,28 @@ public:
                 const bool downbeat = ((k % 4) + 4) % 4 == 0;
                 g.setColour(downbeat ? juce::Colour(255, 205, 75).withAlpha(0.98f)
                                      : juce::Colour(225, 235, 245).withAlpha(0.88f));
-                // Keep beat points in a dedicated lower lane, clear of the waveform peaks.
-                const float dotY = area.getBottom() - 8.0f;
+                // Mirrored beat-point lanes: Deck B points at the top, Deck A at the bottom.
+                const bool pointsAtTop = deckName == "DECK B";
+                const float dotY = pointsAtTop ? area.getY() + 8.0f : area.getBottom() - 8.0f;
+                const float laneEnd = pointsAtTop ? area.getY() + 2.0f : area.getBottom() - 2.0f;
+                const float laneStart = pointsAtTop ? area.getY() + 14.0f : area.getBottom() - 14.0f;
+                const float labelY = pointsAtTop ? dotY + 5.0f : dotY - 15.0f;
                 const float dotSize = downbeat ? 7.0f : 4.2f;
                 g.fillEllipse(x - dotSize * 0.5f, dotY - dotSize * 0.5f, dotSize, dotSize);
                 if (downbeat)
                 {
                     g.setColour(juce::Colour(255, 205, 75).withAlpha(0.28f));
-                    g.drawLine(x, area.getBottom() - 14.0f, x, area.getBottom() - 2.0f, 1.0f);
+                    g.drawLine(x, laneStart, x, laneEnd, 1.0f);
                     g.setColour(juce::Colour(255, 225, 155));
                     g.setFont(juce::Font(8.0f, juce::Font::bold));
-                    g.drawText("1", juce::Rectangle<float>(x - 5.0f, dotY - 15.0f, 10.0f, 9.0f),
+                    g.drawText("1", juce::Rectangle<float>(x - 5.0f, labelY, 10.0f, 9.0f),
                                juce::Justification::centred, false);
                 }
                 else
                 {
                     g.setColour(juce::Colours::white.withAlpha(0.12f));
-                    g.drawLine(x, area.getBottom() - 12.0f, x, area.getBottom() - 2.0f, 0.55f);
+                    g.drawLine(x, pointsAtTop ? area.getY() + 12.0f : area.getBottom() - 12.0f,
+                               x, laneEnd, 0.55f);
                 }
             }
         }
