@@ -2520,9 +2520,9 @@ public:
 
         // Large dual RGB waveforms span the top, like a two-deck performance view.
         waveformZoom.setBounds(w-margin-125,76,125,24);
-        // Deck B above, Deck A below: match the requested VirtualDJ-style layout.
-        waveformB.setBounds(margin, 105, w - 2 * margin, 66);
-        waveformA.setBounds(margin, 173, w - 2 * margin, 66);
+        // Deck A above, Deck B below; keep their existing beat marker lanes.
+        waveformA.setBounds(margin, 105, w - 2 * margin, 66);
+        waveformB.setBounds(margin, 173, w - 2 * margin, 66);
 
         // Track title, elapsed/total time and seek bar sit above the deck controls.
         const int bottom = h - 18;
