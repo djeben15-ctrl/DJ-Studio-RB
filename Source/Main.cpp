@@ -1028,6 +1028,7 @@ public:
     {
         std::vector<RgbBin> bins;
         double duration = 1.0, bpm = 0.0, offset = 0.0;
+        std::vector<double> beatTimes;
     };
 
     // Pure computation; invoked by the track-loader worker, never by paint()
@@ -1040,6 +1041,7 @@ public:
         result->bpm = bpm;
         result->bins = buildRgbWaveform(audio);
         result->offset = calculateBeatOffset(result->bins, result->duration, bpm);
+        result->beatTimes = locateBeatAttacks(result->bins, result->duration, bpm, result->offset);
         return result;
     }
 
@@ -1049,6 +1051,7 @@ public:
         durationSeconds = prepared.duration;
         gridBpm = prepared.bpm;
         beatOffset = prepared.offset;
+        beatTimes.swap(prepared.beatTimes);
         playhead = 0.0;
         repaint();
     }
@@ -1155,14 +1158,13 @@ public:
         // Shared screen time scale; both decks use the same pixels per playback second.
         if(gridBpm >= 40.0 && gridBpm <= 300.0)
         {
-            const double beat = 60.0/gridBpm;
             const double start = (centrePosition-visibleSpan*0.5)*durationSeconds;
             const double end = (centrePosition+visibleSpan*0.5)*durationSeconds;
-            const int first = static_cast<int>(std::ceil((juce::jmax(0.0,start)-beatOffset)/beat));
-            const int last = static_cast<int>(std::floor((juce::jmin(durationSeconds,end)-beatOffset)/beat));
-            for(int k=first;k<=last;++k)
+            auto first = std::lower_bound(beatTimes.begin(), beatTimes.end(), juce::jmax(0.0,start));
+            for (auto it=first; it!=beatTimes.end() && *it<=end; ++it)
             {
-                const float x=waveformLeft+columns*0.5f+static_cast<float>(((beatOffset+k*beat)/durationSeconds-centrePosition)/samplesPerPixel);
+                const int k = static_cast<int>(it-beatTimes.begin());
+                const float x=waveformLeft+columns*0.5f+static_cast<float>((*it/durationSeconds-centrePosition)/samplesPerPixel);
                 // Serato-inspired beat-point lane: a small marker for each beat,
                 // and a larger numbered downbeat marker for beat 1 of each bar.
                 const bool downbeat = ((k % 4) + 4) % 4 == 0;
@@ -1283,6 +1285,53 @@ private:
             if (scores[static_cast<size_t>(i)] > scores[static_cast<size_t>(best)]) best = i;
         return beat * best / 256.0;
     }
+    // Refine each predicted beat against the nearby actual attack, once per load.
+    // Search a limited window so subdivisions cannot freely replace the beat grid.
+    static std::vector<double> locateBeatAttacks(const std::vector<RgbBin>& bins,
+                                                double duration, double bpm, double offset)
+    {
+        std::vector<double> result;
+        if (!std::isfinite(bpm) || bpm < 40.0 || bpm > 300.0 || bins.size()<8) return result;
+        const double beat = 60.0/bpm;
+        const double step = duration/static_cast<double>(bins.size());
+        const int n = static_cast<int>(bins.size());
+        std::vector<double> attacks(bins.size(),0.0);
+        for (int i=3;i<n;++i)
+        {
+            const double baseline = (bins[i-1].amplitude+bins[i-2].amplitude+bins[i-3].amplitude)/3.0;
+            attacks[i] = juce::jmax(0.0, static_cast<double>(bins[i].amplitude)-baseline);
+        }
+        double correction = 0.0;
+        const double radius = juce::jmin(0.095,beat*0.20);
+        for (double nominal=offset; nominal<duration; nominal+=beat)
+        {
+            const double expected = nominal+correction;
+            const int lo = juce::jlimit(0,n-1,static_cast<int>(std::floor((expected-radius)/step)));
+            const int hi = juce::jlimit(lo,n-1,static_cast<int>(std::ceil((expected+radius)/step)));
+            int best=lo;
+            double score=0.0;
+            for (int i=lo;i<=hi;++i)
+            {
+                const double weight = 1.0-0.35*juce::jmin(1.0,std::abs(i*step-expected)/radius);
+                const double value=attacks[i]*weight;
+                if(value>score){score=value;best=i;}
+            }
+            double t=juce::jlimit(0.0,duration,expected);
+            if(score>0.035)
+            {
+                // Backtrack from the strongest rise to the leading edge.
+                const int limit=juce::jmax(lo,best-static_cast<int>(0.025/step));
+                int edge=best;
+                const double threshold=attacks[best]*0.18;
+                while(edge>limit && attacks[edge-1]>=threshold) --edge;
+                t=edge*step;
+                correction=juce::jlimit(-beat*0.4,beat*0.4,correction+0.20*(t-expected));
+            }
+            if(result.empty() || t>result.back()+beat*0.45) result.push_back(t);
+        }
+        return result;
+    }
+
     static std::vector<RgbBin> buildRgbWaveform(const juce::AudioBuffer<float>& audioBuffer)
     {
         std::vector<RgbBin> rgbBins;
@@ -1342,6 +1391,7 @@ private:
     }
 
     std::vector<RgbBin> rgbBins;
+    std::vector<double> beatTimes;
     double playhead = 0.0;
     double durationSeconds = 1.0;
     double windowSeconds = 6.0, tempoRatio = 1.0, gridBpm = 0.0, beatOffset = 0.0, cueSeconds = 0.0;
