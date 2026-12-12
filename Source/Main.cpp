@@ -3914,7 +3914,7 @@ private:
                 const double interval = tick > 0.0 ? juce::jlimit(12.0, 100.0, now-tick) : dt;
                 tick = now;
                 const double speed = delta * 1000.0 / interval;
-                const double requested = juce::jlimit(-14.0,14.0,speed * 0.065);
+                const double requested = juce::jlimit(-11.0,11.0,speed * 0.050);
                 target = requested;
                 until = now + juce::jlimit(45.0,110.0,interval * 1.6);
             }
