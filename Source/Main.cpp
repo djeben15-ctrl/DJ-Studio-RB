@@ -1018,85 +1018,70 @@ private:
 class WaveformDisplay : public juce::Component
 {
 public:
-    void setAudio(std::shared_ptr<juce::AudioBuffer<float>> audio, double duration)
+    struct RgbBin
     {
-        buffer = std::move(audio);
-        durationSeconds = juce::jmax(0.1, duration);
-        buildRgbWaveform();
-        beatOffset = 0.0;
+        float amplitude = 0.0f;
+        juce::Colour colour = juce::Colours::white;
+    };
+
+    struct PreparedWaveform
+    {
+        std::vector<RgbBin> bins;
+        double duration = 1.0, bpm = 0.0, offset = 0.0;
+    };
+
+    // Pure computation; invoked by the track-loader worker, never by paint()
+    // or the JUCE message thread.
+    static std::shared_ptr<PreparedWaveform> prepareWaveform(const juce::AudioBuffer<float>& audio,
+                                                             double duration, double bpm)
+    {
+        auto result = std::make_shared<PreparedWaveform>();
+        result->duration = juce::jmax(0.1, duration);
+        result->bpm = bpm;
+        result->bins = buildRgbWaveform(audio);
+        result->offset = calculateBeatOffset(result->bins, result->duration, bpm);
+        return result;
+    }
+
+    void installWaveform(PreparedWaveform& prepared)
+    {
+        rgbBins.swap(prepared.bins);
+        durationSeconds = prepared.duration;
+        gridBpm = prepared.bpm;
+        beatOffset = prepared.offset;
+        playhead = 0.0;
         repaint();
     }
 
     void setPlayhead(double normalizedPosition)
     {
-        playhead = juce::jlimit(0.0, 1.0, normalizedPosition);
+        const double next = juce::jlimit(0.0, 1.0, normalizedPosition);
+        if (next == playhead) return;
+        playhead = next;
         repaint();
     }
 
     void setZoom(double seconds) { windowSeconds = seconds; repaint(); }
     void setDeckName(const juce::String& name) { deckName = name; }
-    void setBeatGrid(double bpm)
-    {
-        gridBpm = bpm; beatOffset = 0.0;
-        if (bpm < 40.0 || bpm > 300.0 || rgbBins.size() < 2) return;
-        // Detect the beat phase from actual waveform transients over the first
-        // 90 seconds. Use a smoothed peak envelope and score local attacks at
-        // each candidate beat position, rather than placing points from time zero.
-        const double beat = 60.0 / bpm;
-        const double step = durationSeconds / static_cast<double>(rgbBins.size());
-        const size_t count = juce::jmin(rgbBins.size(), static_cast<size_t>(90.0 / step));
-        if (count < 8) return;
-        std::vector<double> onset(count, 0.0);
-        for (size_t i=3; i+3<count; ++i)
-        {
-            const double localFloor = (rgbBins[i-3].amplitude + rgbBins[i-2].amplitude
-                                     + rgbBins[i-1].amplitude) / 3.0;
-            const double attack = juce::jmax(0.0, static_cast<double>(rgbBins[i].amplitude) - localFloor);
-            const double peak = juce::jmax(0.0, static_cast<double>(rgbBins[i].amplitude)
-                                             - 0.5 * (rgbBins[i+1].amplitude + rgbBins[i+2].amplitude));
-            onset[i] = attack + 0.35 * peak;
-        }
-        std::array<double, 256> scores{};
-        for (int phase=0; phase<256; ++phase)
-        {
-            const double offset = beat * phase / 256.0;
-            double score = 0.0;
-            int hits = 0;
-            for (double t=offset; t<static_cast<double>(count)*step; t+=beat)
-            {
-                const int centre = static_cast<int>(std::round(t/step));
-                double local = 0.0;
-                for (int d=-3; d<=3; ++d)
-                    if (centre+d>=0 && centre+d<static_cast<int>(count))
-                        local = juce::jmax(local, onset[static_cast<size_t>(centre+d)]);
-                score += local;
-                ++hits;
-            }
-            scores[static_cast<size_t>(phase)] = hits > 0 ? score / hits : 0.0;
-        }
-        int best = 0;
-        for (int i=1; i<256; ++i)
-            if (scores[static_cast<size_t>(i)] > scores[static_cast<size_t>(best)]) best = i;
-        beatOffset = beat * best / 256.0;
-        repaint();
-    }
     void setMarkers(double cue, const double* hotCues)
     {
+        bool changed = cueSeconds != cue;
         cueSeconds = cue;
-        for(int i=0;i<8;++i) hotCueSeconds[i]=hotCues[i];
+        for(int i=0;i<8;++i) { changed = changed || hotCueSeconds[i] != hotCues[i]; hotCueSeconds[i]=hotCues[i]; }
+        if (changed) repaint();
     }
     void setTempoRatio(double ratio) { tempoRatio = juce::jlimit(0.5,1.5,ratio); }
 
     // Loop markers use the same normalized timeline as the scrolling RGB waveform.
     void setLoopRegion(bool enabled, double startSeconds, double endSeconds)
     {
-        loopVisible = enabled && durationSeconds > 0.0 && endSeconds > startSeconds;
-        if (loopVisible)
-        {
-            loopStart = juce::jlimit(0.0, 1.0, startSeconds / durationSeconds);
-            loopEnd = juce::jlimit(0.0, 1.0, endSeconds / durationSeconds);
-            loopVisible = loopEnd > loopStart;
-        }
+        const double start = juce::jlimit(0.0, 1.0, startSeconds / durationSeconds);
+        const double end = juce::jlimit(0.0, 1.0, endSeconds / durationSeconds);
+        const bool visible = enabled && end > start;
+        if (visible == loopVisible && (!visible || (start == loopStart && end == loopEnd))) return;
+        loopVisible = visible;
+        loopStart = start;
+        loopEnd = end;
         repaint();
     }
 
@@ -1255,18 +1240,55 @@ public:
     }
 
 private:
-    struct RgbBin
+    static double calculateBeatOffset(const std::vector<RgbBin>& rgbBins, double durationSeconds, double bpm)
     {
-        float amplitude = 0.0f;
-        juce::Colour colour = juce::Colours::white;
-    };
-
-    void buildRgbWaveform()
+        if (bpm < 40.0 || bpm > 300.0 || rgbBins.size() < 2) return 0.0;
+        // Detect the beat phase from actual waveform transients over the first
+        // 90 seconds. Use a smoothed peak envelope and score local attacks at
+        // each candidate beat position, rather than placing points from time zero.
+        const double beat = 60.0 / bpm;
+        const double step = durationSeconds / static_cast<double>(rgbBins.size());
+        const size_t count = juce::jmin(rgbBins.size(), static_cast<size_t>(90.0 / step));
+        if (count < 8) return 0.0;
+        std::vector<double> onset(count, 0.0);
+        for (size_t i=3; i+3<count; ++i)
+        {
+            const double localFloor = (rgbBins[i-3].amplitude + rgbBins[i-2].amplitude
+                                     + rgbBins[i-1].amplitude) / 3.0;
+            const double attack = juce::jmax(0.0, static_cast<double>(rgbBins[i].amplitude) - localFloor);
+            const double peak = juce::jmax(0.0, static_cast<double>(rgbBins[i].amplitude)
+                                             - 0.5 * (rgbBins[i+1].amplitude + rgbBins[i+2].amplitude));
+            onset[i] = attack + 0.35 * peak;
+        }
+        std::array<double, 256> scores{};
+        for (int phase=0; phase<256; ++phase)
+        {
+            const double offset = beat * phase / 256.0;
+            double score = 0.0;
+            int hits = 0;
+            for (double t=offset; t<static_cast<double>(count)*step; t+=beat)
+            {
+                const int centre = static_cast<int>(std::round(t/step));
+                double local = 0.0;
+                for (int d=-3; d<=3; ++d)
+                    if (centre+d>=0 && centre+d<static_cast<int>(count))
+                        local = juce::jmax(local, onset[static_cast<size_t>(centre+d)]);
+                score += local;
+                ++hits;
+            }
+            scores[static_cast<size_t>(phase)] = hits > 0 ? score / hits : 0.0;
+        }
+        int best = 0;
+        for (int i=1; i<256; ++i)
+            if (scores[static_cast<size_t>(i)] > scores[static_cast<size_t>(best)]) best = i;
+        return beat * best / 256.0;
+    }
+    static std::vector<RgbBin> buildRgbWaveform(const juce::AudioBuffer<float>& audioBuffer)
     {
-        rgbBins.clear();
-        auto audio = buffer;
-        if (audio == nullptr || audio->getNumSamples() == 0)
-            return;
+        std::vector<RgbBin> rgbBins;
+        const auto* audio = &audioBuffer;
+        if (audio->getNumSamples() == 0)
+            return rgbBins;
 
         constexpr int samplesPerBin = 256;
         const int samples = audio->getNumSamples();
@@ -1316,9 +1338,9 @@ private:
             item.colour = juce::Colour(red, green, blue);
             rgbBins.push_back(item);
         }
+        return rgbBins;
     }
 
-    std::shared_ptr<juce::AudioBuffer<float>> buffer;
     std::vector<RgbBin> rgbBins;
     double playhead = 0.0;
     double durationSeconds = 1.0;
@@ -4493,17 +4515,20 @@ private:
         }
 
 
-            juce::MessageManager::callAsync([safe, deckNumber, request, file, decodedAudio, sourceSampleRate, decodedSamples, detectedBpm]()
+            auto preparedWaveform = WaveformDisplay::prepareWaveform(*decodedAudio,
+                static_cast<double>(decodedSamples) / sourceSampleRate, detectedBpm);
+            juce::MessageManager::callAsync([safe, deckNumber, request, file, decodedAudio, sourceSampleRate, decodedSamples, detectedBpm, preparedWaveform]()
             {
                 if (safe != nullptr && request == (deckNumber == 0 ? safe->loadGenerationA : safe->loadGenerationB))
-                    safe->installPreparedTrack(deckNumber, file, decodedAudio, sourceSampleRate, decodedSamples, detectedBpm);
+                    safe->installPreparedTrack(deckNumber, file, decodedAudio, sourceSampleRate, decodedSamples, detectedBpm, *preparedWaveform);
             });
         });
     }
 
     void installPreparedTrack(int deckNumber, const juce::File& file,
         std::shared_ptr<juce::AudioBuffer<float>> decodedAudio,
-        double sourceSampleRate, int decodedSamples, double detectedBpm)
+        double sourceSampleRate, int decodedSamples, double detectedBpm,
+        WaveformDisplay::PreparedWaveform& preparedWaveform)
     {
         auto& activePitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
         (deckNumber == 0 ? cuePrimingA : cuePrimingB).store(false, std::memory_order_release);
@@ -4549,8 +4574,7 @@ private:
                 ? "BPM: " + juce::String(detectedBpmA, 1) + "  |  ACTUAL: " +
                     juce::String(detectedBpmA * (1.0 - pitchA.getValue() / 100.0), 1)
                 : "BPM: no detectado", juce::dontSendNotification);
-            waveformA.setAudio(decodedAudio, static_cast<double>(decodedSamples) / sourceSampleRate);
-            waveformA.setBeatGrid(detectedBpmA);
+            waveformA.installWaveform(preparedWaveform);
             waveformA.setPlayhead(0.0);
             playA.setButtonText("PLAY");
         }
@@ -4582,8 +4606,7 @@ private:
                 ? "BPM: " + juce::String(detectedBpmB, 1) + "  |  ACTUAL: " +
                     juce::String(detectedBpmB * (1.0 - pitchB.getValue() / 100.0), 1)
                 : "BPM: no detectado", juce::dontSendNotification);
-            waveformB.setAudio(decodedAudio, static_cast<double>(decodedSamples) / sourceSampleRate);
-            waveformB.setBeatGrid(detectedBpmB);
+            waveformB.installWaveform(preparedWaveform);
             waveformB.setPlayhead(0.0);
             playB.setButtonText("PLAY");
         }
