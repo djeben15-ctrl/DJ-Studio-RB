@@ -3130,6 +3130,20 @@ private:
         setupEqLabel(channelLabelGainB, "LEVEL B");
         eqTitleA.setVisible(false);
         eqTitleB.setVisible(false);
+        // Keep the physical DDJ-RB controls and MIDI dispatch alive, but
+        // remove the two channel faders, gain knobs and filters from the UI.
+        channelFaderA.setVisible(false);
+        channelFaderB.setVisible(false);
+        channelLabelGainA.setVisible(false);
+        channelLabelGainB.setVisible(false);
+        volumeA.setVisible(false);
+        volumeB.setVisible(false);
+        volumeLabelA.setVisible(false);
+        volumeLabelB.setVisible(false);
+        filterA.setVisible(false);
+        filterB.setVisible(false);
+        filterLabelA.setVisible(false);
+        filterLabelB.setVisible(false);
 
         cueA.onPress = [this](bool shift) { cueButtonPressed(0, shift); };
         cueB.onPress = [this](bool shift) { cueButtonPressed(1, shift); };
