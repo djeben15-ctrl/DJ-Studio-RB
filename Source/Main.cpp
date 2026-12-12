@@ -3131,11 +3131,11 @@ private:
         eqTitleA.setVisible(false);
         eqTitleB.setVisible(false);
         // Keep the physical DDJ-RB controls and MIDI dispatch alive, but
-        // hide only Deck B channel fader, gain knob and filter from the UI.
+        // hide only Deck B volume fader and filter from the UI; retain LEVEL B.
         channelFaderA.setVisible(true);
-        channelFaderB.setVisible(false);
+        channelFaderB.setVisible(true);
         channelLabelGainA.setVisible(true);
-        channelLabelGainB.setVisible(false);
+        channelLabelGainB.setVisible(true);
         volumeA.setVisible(true);
         volumeB.setVisible(false);
         volumeLabelA.setVisible(true);
