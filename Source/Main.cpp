@@ -1410,6 +1410,93 @@ private:
     bool loopVisible = false;
 };
 
+class WaveformOverviewDisplay : public juce::Component
+{
+public:
+    using Prepared = WaveformDisplay::PreparedWaveform;
+
+    void setDeckTrack(int deck, std::shared_ptr<Prepared> track)
+    {
+        if (deck == 0) trackA = std::move(track);
+        else trackB = std::move(track);
+        repaint();
+    }
+
+    void setPlayheads(double a, double b)
+    {
+        a = juce::jlimit(0.0, 1.0, a);
+        b = juce::jlimit(0.0, 1.0, b);
+        if (std::abs(a-playheadA) < 0.0005 && std::abs(b-playheadB) < 0.0005) return;
+        playheadA = a;
+        playheadB = b;
+        repaint();
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        auto area = getLocalBounds().toFloat();
+        g.setColour(juce::Colour(5, 9, 17));
+        g.fillRoundedRectangle(area, 5.0f);
+        g.setColour(juce::Colour(45, 59, 77));
+        g.drawRoundedRectangle(area.reduced(0.5f), 5.0f, 1.0f);
+
+        const float left = area.getX() + 24.0f;
+        const float right = area.getRight() - 5.0f;
+        const float width = juce::jmax(1.0f, right-left);
+        const float rowHeight = area.getHeight() * 0.42f;
+        const float centreA = area.getY() + area.getHeight() * 0.28f;
+        const float centreB = area.getY() + area.getHeight() * 0.72f;
+
+        auto drawTrack = [&](const std::shared_ptr<Prepared>& track, float centre,
+                             double playhead, const juce::String& label, juce::Colour playheadColour)
+        {
+            g.setColour(juce::Colour(190, 202, 218));
+            g.setFont(juce::Font(9.0f, juce::Font::bold));
+            g.drawText(label, juce::Rectangle<float>(area.getX()+4.0f, centre-6.0f, 17.0f, 12.0f),
+                       juce::Justification::centred, false);
+            if (!track || track->bins.empty()) return;
+
+            const int count = static_cast<int>(track->bins.size());
+            for (int x=0; x<static_cast<int>(width); ++x)
+            {
+                const int bin = juce::jlimit(0, count-1,
+                    static_cast<int>((static_cast<double>(x)/width)*count));
+                const auto& sample = track->bins[static_cast<size_t>(bin)];
+                const float h = juce::jmax(1.0f, rowHeight * 0.88f * sample.amplitude);
+                g.setColour(sample.colour.withAlpha(0.88f));
+                const float px = left + static_cast<float>(x);
+                g.drawLine(px, centre-h, px, centre+h, 1.2f);
+            }
+
+            if (track->duration > 0.0 && track->bpm >= 40.0 && track->bpm <= 300.0)
+            {
+                for (size_t i=0; i<track->beatTimes.size(); ++i)
+                {
+                    const float x = left + static_cast<float>(
+                        track->beatTimes[i] / track->duration * width);
+                    if (x < left || x > right) continue;
+                    g.setColour((i%4)==0 ? juce::Colours::white.withAlpha(0.42f)
+                                         : juce::Colours::white.withAlpha(0.14f));
+                    g.drawLine(x, centre-rowHeight, x, centre+rowHeight, (i%4)==0 ? 0.9f : 0.5f);
+                }
+            }
+
+            const float markerX = left + static_cast<float>(playhead*width);
+            g.setColour(playheadColour);
+            g.drawLine(markerX, centre-rowHeight-1.0f, markerX, centre+rowHeight+1.0f, 1.2f);
+        };
+
+        g.setColour(juce::Colour(42, 53, 68));
+        g.drawHorizontalLine(juce::roundToInt(area.getCentreY()), left, right);
+        drawTrack(trackA, centreA, playheadA, "A", juce::Colour(50, 190, 255));
+        drawTrack(trackB, centreB, playheadB, "B", juce::Colour(255, 65, 190));
+    }
+
+private:
+    std::shared_ptr<Prepared> trackA, trackB;
+    double playheadA = 0.0, playheadB = 0.0;
+};
+
 class VUMeter : public juce::Component
 {
 public:
@@ -1889,6 +1976,7 @@ public:
         }
         addAndMakeVisible(vuMeterA);
         addAndMakeVisible(vuMeterB);
+        addAndMakeVisible(waveformOverview);
         addAndMakeVisible(waveformA);
         addAndMakeVisible(waveformB);
         waveformA.setDeckName("DECK A"); waveformB.setDeckName("DECK B");
@@ -2574,7 +2662,7 @@ public:
         const int gap = 14;
         const int mixerW = juce::jlimit(286, 320, w / 4);
         const int deckW = juce::jmax(360, (w - 2 * margin - mixerW - 2 * gap) / 2);
-        const int deckY = 235;
+        const int deckY = 260;
         const int deckH = juce::jmax(500, h - deckY - 18);
         const int mixerX = margin + deckW + gap;
         const int deckBX = mixerX + mixerW + gap;
@@ -2601,11 +2689,12 @@ public:
         deckA.setBounds(margin, deckY, deckW, deckH);
         deckB.setBounds(deckBX, deckY, deckW, deckH);
 
-        // Large dual RGB waveforms span the top, like a two-deck performance view.
-        waveformZoom.setBounds(w-margin-125,76,125,24);
-        // Deck A above, Deck B below; keep their existing beat marker lanes.
-        waveformA.setBounds(margin, 105, w - 2 * margin, 66);
-        waveformB.setBounds(margin, 173, w - 2 * margin, 66);
+        // Serato-inspired performance waveform stack: compact dual overview,
+        // followed by the detailed Deck A and Deck B scrolling waveforms.
+        waveformZoom.setBounds(w-margin-125,76,125,20);
+        waveformOverview.setBounds(margin, 101, w - 2 * margin, 34);
+        waveformA.setBounds(margin, 139, w - 2 * margin, 56);
+        waveformB.setBounds(margin, 199, w - 2 * margin, 56);
 
         // Track title, elapsed/total time and seek bar sit above the deck controls.
         const int bottom = h - 18;
@@ -2799,6 +2888,7 @@ private:
     juce::Label title, mixerLabel, status, audioDiagnostic, channelLabelA, channelLabelB, masterLabel, vuLabelA, vuLabelB, clipLabel;
     std::atomic<int> clipHoldTicks{ 0 };
     VUMeter vuMeterA, vuMeterB;
+    WaveformOverviewDisplay waveformOverview;
     WaveformDisplay waveformA, waveformB;
     juce::ComboBox waveformZoom;
     std::atomic<float> meterLevelA{ 0.0f }, meterLevelB{ 0.0f };
@@ -3715,8 +3805,11 @@ private:
         waveformB.setTempoRatio(1.0-pitchB.getValue()/100.0);
         waveformA.setMarkers(cuePositionA,hotCuePositionsA);
         waveformB.setMarkers(cuePositionB,hotCuePositionsB);
-        waveformA.setPlayhead(lengthA > 0.0 ? (scratchingA.load() ? scratchPositionA.load() : displayPositionA) / lengthA : 0.0);
-        waveformB.setPlayhead(lengthB > 0.0 ? (scratchingB.load() ? scratchPositionB.load() : displayPositionB) / lengthB : 0.0);
+        const double normalizedPositionA = lengthA > 0.0 ? (scratchingA.load() ? scratchPositionA.load() : displayPositionA) / lengthA : 0.0;
+        const double normalizedPositionB = lengthB > 0.0 ? (scratchingB.load() ? scratchPositionB.load() : displayPositionB) / lengthB : 0.0;
+        waveformA.setPlayhead(normalizedPositionA);
+        waveformB.setPlayhead(normalizedPositionB);
+        waveformOverview.setPlayheads(normalizedPositionA, normalizedPositionB);
         waveformA.setLoopRegion(loopEnabledA, loopInA, loopOutA);
         waveformB.setLoopRegion(loopEnabledB, loopInB, loopOutB);
         if (loopEnabledA && loopOutA > loopInA && transportA.isPlaying()
@@ -4598,7 +4691,7 @@ private:
             juce::MessageManager::callAsync([safe, deckNumber, request, file, decodedAudio, sourceSampleRate, decodedSamples, detectedBpm, preparedWaveform]()
             {
                 if (safe != nullptr && request == (deckNumber == 0 ? safe->loadGenerationA : safe->loadGenerationB))
-                    safe->installPreparedTrack(deckNumber, file, decodedAudio, sourceSampleRate, decodedSamples, detectedBpm, *preparedWaveform);
+                    safe->installPreparedTrack(deckNumber, file, decodedAudio, sourceSampleRate, decodedSamples, detectedBpm, preparedWaveform);
             });
         });
     }
@@ -4606,7 +4699,7 @@ private:
     void installPreparedTrack(int deckNumber, const juce::File& file,
         std::shared_ptr<juce::AudioBuffer<float>> decodedAudio,
         double sourceSampleRate, int decodedSamples, double detectedBpm,
-        WaveformDisplay::PreparedWaveform& preparedWaveform)
+        std::shared_ptr<WaveformDisplay::PreparedWaveform> preparedWaveform)
     {
         auto& activePitchSource = (deckNumber == 0 ? pitchSourceA : pitchSourceB);
         (deckNumber == 0 ? cuePrimingA : cuePrimingB).store(false, std::memory_order_release);
@@ -4652,7 +4745,8 @@ private:
                 ? "BPM: " + juce::String(detectedBpmA, 1) + "  |  ACTUAL: " +
                     juce::String(detectedBpmA * (1.0 - pitchA.getValue() / 100.0), 1)
                 : "BPM: no detectado", juce::dontSendNotification);
-            waveformA.installWaveform(preparedWaveform);
+            waveformA.installWaveform(*preparedWaveform);
+            waveformOverview.setDeckTrack(0, preparedWaveform);
             waveformA.setPlayhead(0.0);
             playA.setButtonText("PLAY");
         }
@@ -4684,7 +4778,8 @@ private:
                 ? "BPM: " + juce::String(detectedBpmB, 1) + "  |  ACTUAL: " +
                     juce::String(detectedBpmB * (1.0 - pitchB.getValue() / 100.0), 1)
                 : "BPM: no detectado", juce::dontSendNotification);
-            waveformB.installWaveform(preparedWaveform);
+            waveformB.installWaveform(*preparedWaveform);
+            waveformOverview.setDeckTrack(1, preparedWaveform);
             waveformB.setPlayhead(0.0);
             playB.setButtonText("PLAY");
         }
