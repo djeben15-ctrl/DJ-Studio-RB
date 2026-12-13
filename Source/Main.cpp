@@ -1073,7 +1073,13 @@ public:
         for(int i=0;i<8;++i) { changed = changed || hotCueSeconds[i] != hotCues[i]; hotCueSeconds[i]=hotCues[i]; }
         if (changed) repaint();
     }
-    void setTempoRatio(double ratio) { tempoRatio = juce::jlimit(0.5,1.5,ratio); }
+    void setTempoRatio(double ratio)
+    {
+        const double next = juce::jlimit(0.5, 1.5, ratio);
+        if (std::abs(next-tempoRatio) < 1.0e-8) return;
+        tempoRatio = next;
+        repaint();
+    }
 
     // Loop markers use the same normalized timeline as the scrolling RGB waveform.
     void setLoopRegion(bool enabled, double startSeconds, double endSeconds)
@@ -1111,7 +1117,10 @@ public:
 
         // Show a moving 12-second window. The audio waveform scrolls beneath
         // a fixed playhead, like a DJ performance display.
-        const double visibleSpan = windowSeconds / durationSeconds; // Keep waveform scale fixed; jog bend moves the playhead through the track, never stretches the waveform.
+        // Display a shared window of real playback time, not original file time.
+        // A faster deck covers more source seconds in the same screen width.
+        // Only the base pitch fader changes this scale; jog nudges move the playhead.
+        const double visibleSpan = windowSeconds * tempoRatio / durationSeconds;
         const double samplesPerPixel = visibleSpan / juce::jmax(1, getWidth() - 12);
         const int columns = juce::jmax(1, getWidth() - 12);
         const float halfHeight = juce::jmax(3.0f, area.getHeight() * 0.46f);
@@ -1772,6 +1781,7 @@ public:
             // Inverted DJ fader response: moving PITCH upward slows playback.
             const double ratio = 1.0 - percent / 100.0;
             pitchRatioA.store(ratio);
+            waveformA.setTempoRatio(ratio);
             pitchSourceA.setPitchPercent(-percent, keyLockA.getToggleState());
             const double displayPercent = -percent;
             pitchValueA.setText((displayPercent > 0.0 ? "+" : "") + juce::String(displayPercent, 1) + "%",
@@ -1786,6 +1796,7 @@ public:
             // Inverted DJ fader response: moving PITCH upward slows playback.
             const double ratio = 1.0 - percent / 100.0;
             pitchRatioB.store(ratio);
+            waveformB.setTempoRatio(ratio);
             pitchSourceB.setPitchPercent(-percent, keyLockB.getToggleState());
             const double displayPercent = -percent;
             pitchValueB.setText((displayPercent > 0.0 ? "+" : "") + juce::String(displayPercent, 1) + "%",
@@ -3700,8 +3711,8 @@ private:
             ? cuePositionA : pitchSourceA.getAudiblePosition();
         const double displayPositionB = (cuePrimingB.load() || cueReadyB)
             ? cuePositionB : pitchSourceB.getAudiblePosition();
-        waveformA.setTempoRatio(1.0+(-pitchA.getValue()+jogBendA)/100.0);
-        waveformB.setTempoRatio(1.0+(-pitchB.getValue()+jogBendB)/100.0);
+        waveformA.setTempoRatio(1.0-pitchA.getValue()/100.0);
+        waveformB.setTempoRatio(1.0-pitchB.getValue()/100.0);
         waveformA.setMarkers(cuePositionA,hotCuePositionsA);
         waveformB.setMarkers(cuePositionB,hotCuePositionsB);
         waveformA.setPlayhead(lengthA > 0.0 ? (scratchingA.load() ? scratchPositionA.load() : displayPositionA) / lengthA : 0.0);
