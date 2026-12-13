@@ -3914,12 +3914,15 @@ private:
                 const double interval = tick > 0.0 ? juce::jlimit(12.0, 100.0, now-tick) : dt;
                 tick = now;
                 const double speed = delta * 1000.0 / interval;
-                const double requested = juce::jlimit(-11.0,11.0,speed * 0.050);
+                // Slightly gentler jog response, with smooth release like a DJ
+                // pitch-bend nudge: small rim movements make fine corrections.
+                const double requested = juce::jlimit(-9.0,9.0,speed * 0.043);
                 target = requested;
-                until = now + juce::jlimit(45.0,110.0,interval * 1.6);
+                until = now + juce::jlimit(55.0,125.0,interval * 1.8);
             }
             else if(now >= until) target = 0.0;
-            const double tau = target == 0.0 ? 24.0 : 12.0;
+            // Smooth attack and a longer release avoid an abrupt speed snap-back.
+            const double tau = target == 0.0 ? 78.0 : 18.0;
             bend += (target-bend) * (1.0-std::exp(-dt/tau));
             if(std::abs(bend)<0.02 && target==0.0) bend=0.0;
         }
