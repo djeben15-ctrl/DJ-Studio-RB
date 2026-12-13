@@ -3841,8 +3841,8 @@ private:
             ? cuePositionB : pitchSourceB.getAudiblePosition();
         // Match waveform scale to the actual audio engine rate, including
         // real-time pitch changes and temporary outer-jog bend corrections.
-        waveformA.setTempoRatio(pitchSourceA.getPlaybackRate());
-        waveformB.setTempoRatio(pitchSourceB.getPlaybackRate());
+        waveformA.setTempoRatio(pitchSourceA.getWaveformTempoRatio());
+        waveformB.setTempoRatio(pitchSourceB.getWaveformTempoRatio());
         waveformA.setMarkers(cuePositionA,hotCuePositionsA);
         waveformB.setMarkers(cuePositionB,hotCuePositionsB);
         const double normalizedPositionA = lengthA > 0.0 ? (scratchingA.load() ? scratchPositionA.load() : displayPositionA) / lengthA : 0.0;
