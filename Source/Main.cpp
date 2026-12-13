@@ -163,13 +163,13 @@ public:
         return juce::jmax(0.0, transport.getCurrentPosition() - queuedSeconds * rate);
     }
 
-    // One authoritative playback-rate value for both audio-position correction
-    // and waveform scaling. Includes temporary jog bend without changing base BPM.
-    double getPlaybackRate() const noexcept
+    // Waveform zoom follows only the permanent pitch fader.
+    // Temporary jog pitch-bend moves the audio/playhead, never stretches
+    // the waveform display while the DJ nudges a beat into alignment.
+    double getWaveformTempoRatio() const noexcept
     {
-        const double percent = requestedPercent.load(std::memory_order_relaxed)
-                             + jogPercent.load(std::memory_order_relaxed);
-        return juce::jlimit(0.5, 1.5, 1.0 + percent / 100.0);
+        const double basePercent = requestedPercent.load(std::memory_order_relaxed);
+        return juce::jlimit(0.5, 1.5, 1.0 + basePercent / 100.0);
     }
 
     // Call after a track load, jump, loop or jog seek.
@@ -1907,7 +1907,7 @@ public:
             const double ratio = 1.0 - percent / 100.0;
             pitchRatioA.store(ratio);
             pitchSourceA.setPitchPercent(-percent, keyLockA.getToggleState());
-            waveformA.setTempoRatio(pitchSourceA.getPlaybackRate());
+            waveformA.setTempoRatio(pitchSourceA.getWaveformTempoRatio());
             const double displayPercent = -percent;
             pitchValueA.setText((displayPercent > 0.0 ? "+" : "") + juce::String(displayPercent, 1) + "%",
                                 juce::dontSendNotification);
@@ -1922,7 +1922,7 @@ public:
             const double ratio = 1.0 - percent / 100.0;
             pitchRatioB.store(ratio);
             pitchSourceB.setPitchPercent(-percent, keyLockB.getToggleState());
-            waveformB.setTempoRatio(pitchSourceB.getPlaybackRate());
+            waveformB.setTempoRatio(pitchSourceB.getWaveformTempoRatio());
             const double displayPercent = -percent;
             pitchValueB.setText((displayPercent > 0.0 ? "+" : "") + juce::String(displayPercent, 1) + "%",
                                 juce::dontSendNotification);
