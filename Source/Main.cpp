@@ -163,6 +163,15 @@ public:
         return juce::jmax(0.0, transport.getCurrentPosition() - queuedSeconds * rate);
     }
 
+    // One authoritative playback-rate value for both audio-position correction
+    // and waveform scaling. Includes temporary jog bend without changing base BPM.
+    double getPlaybackRate() const noexcept
+    {
+        const double percent = requestedPercent.load(std::memory_order_relaxed)
+                             + jogPercent.load(std::memory_order_relaxed);
+        return juce::jlimit(0.5, 1.5, 1.0 + percent / 100.0);
+    }
+
     // Call after a track load, jump, loop or jog seek.
     void resetStream()
     {
@@ -1202,7 +1211,36 @@ public:
                     g.drawLine(x, pointsAtTop ? area.getY() + 12.0f : area.getBottom() - 12.0f,
                                x, laneEnd, 0.55f);
                 }
+
+                // Serato-style beat ruler on the edge opposite the beat-dot lane.
+                const float rulerY = pointsAtTop ? area.getBottom() - 2.0f : area.getY() + 2.0f;
+                const float tickLength = downbeat ? 8.0f : 4.0f;
+                g.setColour(downbeat ? juce::Colour(235, 240, 248).withAlpha(0.85f)
+                                     : juce::Colour(190, 205, 220).withAlpha(0.38f));
+                g.drawLine(x, rulerY, x, pointsAtTop ? rulerY - tickLength : rulerY + tickLength,
+                           downbeat ? 1.0f : 0.65f);
+                if (downbeat)
+                {
+                    const int barNumber = k / 4 + 1;
+                    g.setFont(juce::Font(8.0f, juce::Font::bold));
+                    const float labelY = pointsAtTop ? area.getBottom() - 13.0f : area.getY() + 3.0f;
+                    g.drawText(juce::String(barNumber),
+                        juce::Rectangle<float>(x + 2.0f, labelY, 18.0f, 9.0f),
+                        juce::Justification::centredLeft, false);
+                }
             }
+        }
+        // Show the effective deck tempo in the waveform header, matching the
+        // current pitch fader while keeping jog bend out of the base BPM readout.
+        if (gridBpm >= 40.0 && gridBpm <= 300.0)
+        {
+            g.setColour(juce::Colour(8, 14, 23).withAlpha(0.88f));
+            g.fillRoundedRectangle(area.getRight() - 78.0f, area.getY() + 3.0f, 72.0f, 14.0f, 3.0f);
+            g.setColour(juce::Colour(220, 232, 245));
+            g.setFont(juce::Font(9.0f, juce::Font::bold));
+            g.drawText(juce::String(gridBpm * tempoRatio, 1) + " BPM",
+                juce::Rectangle<float>(area.getRight() - 76.0f, area.getY() + 3.0f, 68.0f, 14.0f),
+                juce::Justification::centredRight, false);
         }
         auto marker = [&](double seconds,const juce::String& name,juce::Colour colour)
         {
@@ -1868,8 +1906,8 @@ public:
             // Inverted DJ fader response: moving PITCH upward slows playback.
             const double ratio = 1.0 - percent / 100.0;
             pitchRatioA.store(ratio);
-            waveformA.setTempoRatio(ratio);
             pitchSourceA.setPitchPercent(-percent, keyLockA.getToggleState());
+            waveformA.setTempoRatio(pitchSourceA.getPlaybackRate());
             const double displayPercent = -percent;
             pitchValueA.setText((displayPercent > 0.0 ? "+" : "") + juce::String(displayPercent, 1) + "%",
                                 juce::dontSendNotification);
@@ -1883,8 +1921,8 @@ public:
             // Inverted DJ fader response: moving PITCH upward slows playback.
             const double ratio = 1.0 - percent / 100.0;
             pitchRatioB.store(ratio);
-            waveformB.setTempoRatio(ratio);
             pitchSourceB.setPitchPercent(-percent, keyLockB.getToggleState());
+            waveformB.setTempoRatio(pitchSourceB.getPlaybackRate());
             const double displayPercent = -percent;
             pitchValueB.setText((displayPercent > 0.0 ? "+" : "") + juce::String(displayPercent, 1) + "%",
                                 juce::dontSendNotification);
@@ -3801,8 +3839,10 @@ private:
             ? cuePositionA : pitchSourceA.getAudiblePosition();
         const double displayPositionB = (cuePrimingB.load() || cueReadyB)
             ? cuePositionB : pitchSourceB.getAudiblePosition();
-        waveformA.setTempoRatio(1.0-pitchA.getValue()/100.0);
-        waveformB.setTempoRatio(1.0-pitchB.getValue()/100.0);
+        // Match waveform scale to the actual audio engine rate, including
+        // real-time pitch changes and temporary outer-jog bend corrections.
+        waveformA.setTempoRatio(pitchSourceA.getPlaybackRate());
+        waveformB.setTempoRatio(pitchSourceB.getPlaybackRate());
         waveformA.setMarkers(cuePositionA,hotCuePositionsA);
         waveformB.setMarkers(cuePositionB,hotCuePositionsB);
         const double normalizedPositionA = lengthA > 0.0 ? (scratchingA.load() ? scratchPositionA.load() : displayPositionA) / lengthA : 0.0;
