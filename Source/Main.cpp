@@ -1036,6 +1036,7 @@ public:
     struct PreparedWaveform
     {
         std::vector<RgbBin> bins;
+        std::vector<RgbBin> overviewBins;
         double duration = 1.0, bpm = 0.0, offset = 0.0;
         std::vector<double> beatTimes;
     };
@@ -1049,6 +1050,18 @@ public:
         result->duration = juce::jmax(0.1, duration);
         result->bpm = bpm;
         result->bins = buildRgbWaveform(audio);
+        // Compact peak-preserving overview, prepared once on the loader.
+        const size_t count = juce::jmin<size_t>(1024, result->bins.size());
+        result->overviewBins.reserve(count);
+        for (size_t i=0; i<count; ++i)
+        {
+            const size_t first = i*result->bins.size()/count;
+            const size_t end = (i+1)*result->bins.size()/count;
+            auto peak = result->bins[first];
+            for (size_t j=first+1; j<end; ++j)
+                if (result->bins[j].amplitude > peak.amplitude) peak = result->bins[j];
+            result->overviewBins.push_back(peak);
+        }
         result->offset = calculateBeatOffset(result->bins, result->duration, bpm);
         result->beatTimes = locateBeatAttacks(result->bins, result->duration, bpm, result->offset);
         return result;
@@ -1061,6 +1074,8 @@ public:
         gridBpm = prepared.bpm;
         beatOffset = prepared.offset;
         beatTimes.swap(prepared.beatTimes);
+        waveformRaster = juce::Image();
+        rasterStart = -1;
         playhead = 0.0;
         repaint();
     }
@@ -1157,20 +1172,40 @@ public:
             }
         }
 
-        for (int x = 0; x < columns; ++x)
+        // Cache a small rolling strip in screen pixels. Rebuild only when
+        // scrolling leaves its margin or the base pitch/zoom changes.
+        // The normal 60 Hz paint path is a single clipped image blit.
+        const double pixelsPerTrack = 1.0 / samplesPerPixel;
+        const double leftPixel = centrePosition * pixelsPerTrack - columns * 0.5;
+        const int origin = static_cast<int>(std::floor(leftPixel));
+        const int rasterHeight = getHeight();
+        if (!waveformRaster.isValid() || rasterColumns != columns
+            || waveformRaster.getHeight() != rasterHeight
+            || std::abs(rasterScale - samplesPerPixel) > samplesPerPixel * 1.0e-7
+            || origin < rasterStart || origin + columns + 2 > rasterStart + waveformRaster.getWidth())
         {
-            const double trackPosition = centrePosition
-                + (static_cast<double>(x) - columns * 0.5) * samplesPerPixel;
-            if (trackPosition < 0.0 || trackPosition >= 1.0)
-                continue;
-
-            const int bin = juce::jlimit(0, static_cast<int>(rgbBins.size()) - 1,
-                static_cast<int>(trackPosition * static_cast<double>(rgbBins.size())));
-            const auto& sample = rgbBins[static_cast<size_t>(bin)];
-            const float h = juce::jlimit(1.5f, halfHeight, sample.amplitude * halfHeight * 1.9f);
-            const float px = area.getX() + 6.0f + static_cast<float>(x);
-            g.setColour(sample.colour);
-            g.drawLine(px, centreY - h, px, centreY + h, 1.6f);
+            rasterStart = origin - columns / 2;
+            rasterScale = samplesPerPixel;
+            rasterColumns = columns;
+            waveformRaster = juce::Image(juce::Image::ARGB, columns * 2 + 4,
+                                         juce::jmax(1, rasterHeight), true);
+            juce::Graphics cache(waveformRaster);
+            for (int x=0; x<waveformRaster.getWidth(); ++x)
+            {
+                const double position = (rasterStart+x)*samplesPerPixel;
+                if (position < 0.0 || position >= 1.0) continue;
+                const int bin = juce::jlimit(0, static_cast<int>(rgbBins.size())-1,
+                    static_cast<int>(position*rgbBins.size()));
+                const auto& sample = rgbBins[static_cast<size_t>(bin)];
+                const int h = juce::roundToInt(juce::jlimit(1.5f, halfHeight, sample.amplitude*halfHeight*1.9f));
+                cache.setColour(sample.colour);
+                cache.fillRect(x, rasterHeight/2-h, 1, 2*h+1);
+            }
+        }
+        {
+            juce::Graphics::ScopedSaveState state(g);
+            g.reduceClipRegion(juce::Rectangle<int>(6,0,columns,getHeight()));
+            g.drawImageAt(waveformRaster, 6+rasterStart-origin, 0);
         }
 
         // Shared screen time scale; both decks use the same pixels per playback second.
@@ -1438,6 +1473,9 @@ private:
     }
 
     std::vector<RgbBin> rgbBins;
+    juce::Image waveformRaster;
+    int rasterStart = -1, rasterColumns = 0;
+    double rasterScale = 0.0;
     std::vector<double> beatTimes;
     double playhead = 0.0;
     double durationSeconds = 1.0;
@@ -1457,6 +1495,7 @@ public:
     {
         if (deck == 0) trackA = std::move(track);
         else trackB = std::move(track);
+        overviewCache = juce::Image();
         repaint();
     }
 
@@ -1464,14 +1503,20 @@ public:
     {
         a = juce::jlimit(0.0, 1.0, a);
         b = juce::jlimit(0.0, 1.0, b);
-        if (std::abs(a-playheadA) < 0.0005 && std::abs(b-playheadB) < 0.0005) return;
+        const double pixel = 1.0 / juce::jmax(1, getWidth()-29);
+        if (std::abs(a-playheadA) < pixel && std::abs(b-playheadB) < pixel) return;
         playheadA = a;
         playheadB = b;
         repaint();
     }
 
-    void paint(juce::Graphics& g) override
+    void paint(juce::Graphics& target) override
     {
+        if (getWidth() <= 0 || getHeight() <= 0) return;
+        if (!overviewCache.isValid() || overviewCache.getWidth()!=getWidth() || overviewCache.getHeight()!=getHeight())
+        {
+        overviewCache = juce::Image(juce::Image::RGB, getWidth(), getHeight(), true);
+        juce::Graphics g(overviewCache);
         auto area = getLocalBounds().toFloat();
         g.setColour(juce::Colour(5, 9, 17));
         g.fillRoundedRectangle(area, 5.0f);
@@ -1492,14 +1537,14 @@ public:
             g.setFont(juce::Font(9.0f, juce::Font::bold));
             g.drawText(label, juce::Rectangle<float>(area.getX()+4.0f, centre-6.0f, 17.0f, 12.0f),
                        juce::Justification::centred, false);
-            if (!track || track->bins.empty()) return;
+            if (!track || track->overviewBins.empty()) return;
 
-            const int count = static_cast<int>(track->bins.size());
+            const int count = static_cast<int>(track->overviewBins.size());
             for (int x=0; x<static_cast<int>(width); ++x)
             {
                 const int bin = juce::jlimit(0, count-1,
                     static_cast<int>((static_cast<double>(x)/width)*count));
-                const auto& sample = track->bins[static_cast<size_t>(bin)];
+                const auto& sample = track->overviewBins[static_cast<size_t>(bin)];
                 const float h = juce::jmax(1.0f, rowHeight * 0.88f * sample.amplitude);
                 g.setColour(sample.colour.withAlpha(0.88f));
                 const float px = left + static_cast<float>(x);
@@ -1519,18 +1564,22 @@ public:
                 }
             }
 
-            const float markerX = left + static_cast<float>(playhead*width);
-            g.setColour(playheadColour);
-            g.drawLine(markerX, centre-rowHeight-1.0f, markerX, centre+rowHeight+1.0f, 1.2f);
         };
 
         g.setColour(juce::Colour(42, 53, 68));
         g.drawHorizontalLine(juce::roundToInt(area.getCentreY()), left, right);
         drawTrack(trackA, centreA, playheadA, "A", juce::Colour(50, 190, 255));
         drawTrack(trackB, centreB, playheadB, "B", juce::Colour(255, 65, 190));
+        }
+        target.drawImageAt(overviewCache, 0, 0);
+        const float width = static_cast<float>(juce::jmax(1,getWidth()-29));
+        const float h = static_cast<float>(getHeight());
+        if (trackA) { target.setColour(juce::Colour(50,190,255)); const float x=24.0f+static_cast<float>(playheadA)*width; target.drawLine(x,1.0f,x,h*0.5f,1.2f); }
+        if (trackB) { target.setColour(juce::Colour(255,65,190)); const float x=24.0f+static_cast<float>(playheadB)*width; target.drawLine(x,h*0.5f,x,h-1.0f,1.2f); }
     }
 
 private:
+    juce::Image overviewCache;
     std::shared_ptr<Prepared> trackA, trackB;
     double playheadA = 0.0, playheadB = 0.0;
 };
