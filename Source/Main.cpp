@@ -2472,7 +2472,7 @@ public:
         g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(15), 15.0f);
     }
 
-    void handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& message) override
+    void handleIncomingMidiMessage(juce::MidiInput* input, const juce::MidiMessage& message) override
     {
         midiMessageCount.fetch_add(1);
         const int rawStatus = message.getRawDataSize() > 0 ? message.getRawData()[0] : 0;
@@ -2520,6 +2520,23 @@ public:
             {
                 if (rawData2 != 0 && rawData2 != 64)
                     (deck == 0 ? midiJogDeltaA : midiJogDeltaB).fetch_add(rawData2 - 64);
+                return;
+            }
+        }
+        // DDJ-RB factory EQ assignments: MSB 7/11/15 on deck channels 1/2.
+        // Ignore corresponding LSB messages so they cannot trigger a stale mapping.
+        if (cc && (channel == 1 || channel == 2)
+            && input != nullptr && input->getName().containsIgnoreCase("DDJ-RB"))
+        {
+            if (rawData1 == 39 || rawData1 == 43 || rawData1 == 47) return;
+            if (rawData1 == 7 || rawData1 == 11 || rawData1 == 15)
+            {
+                const juce::String action = juce::String(rawData1 == 7 ? "HIGH" : rawData1 == 11 ? "MID" : "LOW")
+                    + (deck == 0 ? " A" : " B");
+                juce::Component::SafePointer<DJStudioRB> safe(this);
+                juce::MessageManager::callAsync([safe,action,rawData2] {
+                    if (safe != nullptr) safe->dispatchMappedMidiAction(action,rawData2);
+                });
                 return;
             }
         }
