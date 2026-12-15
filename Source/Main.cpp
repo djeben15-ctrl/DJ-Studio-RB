@@ -3076,6 +3076,7 @@ private:
     juce::File loadedTrackA, loadedTrackB;
     std::shared_ptr<std::atomic<int>> stemsJobA = std::make_shared<std::atomic<int>>(-2);
     std::shared_ptr<std::atomic<int>> stemsJobB = std::make_shared<std::atomic<int>>(-2);
+    double hotCueJumpA = -1.0, hotCueJumpB = -1.0;
     double hotCuePositionsA[8] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
     double hotCuePositionsB[8] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
     double loopInA = 0.0, loopOutA = 0.0, loopInB = 0.0, loopOutB = 0.0;
@@ -3529,6 +3530,7 @@ private:
                         }
                         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
                             + ": modo " + modes[i].getButtonText() + ".", juce::dontSendNotification);
+                        if (i == 0) refreshHotCuePads(deckNumber);
                     }
                 };
             }
@@ -3680,28 +3682,7 @@ private:
                                        juce::dontSendNotification);
                         return;
                     }
-                    auto& transport = (deckNumber == 0 ? transportA : transportB);
-                    auto* source = (deckNumber == 0 ? memorySourceA.get() : memorySourceB.get());
-                    auto& positions = (deckNumber == 0 ? hotCuePositionsA : hotCuePositionsB);
-                    if (source == nullptr)
-                    {
-                        status.setText("Carga una pista antes de guardar HOT CUE.", juce::dontSendNotification);
-                        return;
-                    }
-                    if (positions[i] < 0.0)
-                    {
-                        positions[i] = transport.getCurrentPosition();
-                        pads[i].setColour(juce::TextButton::buttonColourId, juce::Colour(190, 35, 55));
-                        status.setText("HOT CUE " + juce::String(i + 1) + " guardado en DECK "
-                            + juce::String(deckNumber == 0 ? "A." : "B."), juce::dontSendNotification);
-                    }
-                    else
-                    {
-                        if (deckNumber == 0) cueReadyA = false;
-                        else cueReadyB = false;
-                        transport.setPosition(positions[i]);
-                        status.setText("Saltando a HOT CUE " + juce::String(i + 1) + ".", juce::dontSendNotification);
-                    }
+                    triggerHotCue(deckNumber, i, juce::ModifierKeys::getCurrentModifiers().isShiftDown());
                 };
             }
             for (auto* button : { &loopIn, &loopOut, &reloop })
@@ -3741,6 +3722,7 @@ private:
         };
         setupPerformance(padModesA, hotCuePadsA, loopInButtonA, loopOutButtonA, reloopButtonA, 0);
         setupPerformance(padModesB, hotCuePadsB, loopInButtonB, loopOutButtonB, reloopButtonB, 1);
+        refreshHotCuePads(0); refreshHotCuePads(1);
 
         for (auto* button : { &cueA, &cueB })
         {
@@ -3763,6 +3745,57 @@ private:
         seekB.onValueChange = [this] { seekDeckFromSlider(1); };
     }
 
+    static juce::Colour hotCueColour(int i)
+    {
+        const juce::Colour colours[] = { juce::Colour(235,65,85), juce::Colour(245,140,40),
+            juce::Colour(220,190,35), juce::Colour(35,185,100), juce::Colour(35,190,210),
+            juce::Colour(55,125,245), juce::Colour(155,85,230), juce::Colour(225,65,175) };
+        return colours[juce::jlimit(0,7,i)];
+    }
+
+    void refreshHotCuePads(int deck)
+    {
+        if ((deck == 0 ? activePadModeA : activePadModeB) != 0) return;
+        auto* pads = deck == 0 ? hotCuePadsA : hotCuePadsB;
+        auto* positions = deck == 0 ? hotCuePositionsA : hotCuePositionsB;
+        for (int i=0;i<8;++i)
+        {
+            pads[i].setButtonText(juce::String::charToString(static_cast<juce::juce_wchar>('A'+i)));
+            pads[i].setColour(juce::TextButton::buttonColourId,
+                positions[i]>=0.0 ? hotCueColour(i) : juce::Colour(30,35,45));
+        }
+    }
+
+    void triggerHotCue(int deck, int i, bool erase)
+    {
+        auto& transport = deck == 0 ? transportA : transportB;
+        auto& pitch = deck == 0 ? pitchSourceA : pitchSourceB;
+        auto* positions = deck == 0 ? hotCuePositionsA : hotCuePositionsB;
+        auto& priming = deck == 0 ? cuePrimingA : cuePrimingB;
+        auto& ready = deck == 0 ? cueReadyA : cueReadyB;
+        auto& pending = deck == 0 ? pendingPlayA : pendingPlayB;
+        if (transport.getLengthInSeconds() <= 0.0) return;
+        if (erase) positions[i] = -1.0;
+        else if (positions[i] < 0.0)
+        {
+            positions[i] = juce::jlimit(0.0, transport.getLengthInSeconds(),
+                (priming.load() || ready) ? (deck == 0 ? cuePositionA : cuePositionB) : pitch.getAudiblePosition());
+        }
+        else
+        {
+            // Use the existing asynchronous seek and priming path, not a UI-thread seek.
+            (deck == 0 ? loopEnabledA : loopEnabledB) = false;
+            (deck == 0 ? scratchingA : scratchingB).store(false);
+            ready = false;
+            pending = true;
+            pitch.holdOutputForStart(true);
+            priming.store(true);
+            (deck == 0 ? hotCueJumpA : hotCueJumpB) = positions[i];
+            pitch.requestCueSeek(positions[i]);
+        }
+        refreshHotCuePads(deck);
+    }
+
     static juce::String formatTime(double seconds)
     {
         const int total = juce::jmax(0, (int) seconds);
@@ -3775,6 +3808,7 @@ private:
         if (cuePrimingA.load(std::memory_order_acquire) && pitchSourceA.isStartPrimed())
         {
             cuePrimingA.store(false, std::memory_order_release);
+            hotCueJumpA = -1.0;
             if (pendingPlayA)
             {
                 pendingPlayA = false;
@@ -3791,6 +3825,7 @@ private:
         if (cuePrimingB.load(std::memory_order_acquire) && pitchSourceB.isStartPrimed())
         {
             cuePrimingB.store(false, std::memory_order_release);
+            hotCueJumpB = -1.0;
             if (pendingPlayB)
             {
                 pendingPlayB = false;
@@ -3907,9 +3942,9 @@ private:
         const double lengthA = transportA.getLengthInSeconds();
         const double lengthB = transportB.getLengthInSeconds();
         const double displayPositionA = (cuePrimingA.load() || cueReadyA)
-            ? cuePositionA : pitchSourceA.getAudiblePosition();
+            ? (hotCueJumpA >= 0.0 ? hotCueJumpA : cuePositionA) : pitchSourceA.getAudiblePosition();
         const double displayPositionB = (cuePrimingB.load() || cueReadyB)
-            ? cuePositionB : pitchSourceB.getAudiblePosition();
+            ? (hotCueJumpB >= 0.0 ? hotCueJumpB : cuePositionB) : pitchSourceB.getAudiblePosition();
         // Match waveform scale to the actual audio engine rate, including
         // real-time pitch changes and temporary outer-jog bend corrections.
         waveformA.setTempoRatio(pitchSourceA.getWaveformTempoRatio());
@@ -4222,6 +4257,7 @@ private:
         }
 
         // A fresh CUE command supersedes any queued PLAY request.
+        (deckNumber == 0 ? hotCueJumpA : hotCueJumpB) = -1.0;
         pendingPlay = false;
         if (deckNumber == 0)
             cueReadyA = false;
@@ -4899,7 +4935,14 @@ private:
         auto& jobSlot = (deckNumber == 0 ? stemsJobA : stemsJobB);
         auto jobState = std::make_shared<std::atomic<int>>(stemsReady ? 0 : 1);
         jobSlot = jobState;
+        if (loadedFile != file)
+        {
+            auto* positions = deckNumber == 0 ? hotCuePositionsA : hotCuePositionsB;
+            for (int i=0;i<8;++i) positions[i] = -1.0;
+        }
+        (deckNumber == 0 ? hotCueJumpA : hotCueJumpB) = -1.0;
         loadedFile = file;
+        refreshHotCuePads(deckNumber);
         if (stemsReady)
         {
             jobState->store(0);
