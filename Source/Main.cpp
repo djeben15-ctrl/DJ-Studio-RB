@@ -2525,8 +2525,9 @@ public:
         }
         // DDJ-RB factory EQ assignments: MSB 7/11/15 on deck channels 1/2.
         // Ignore corresponding LSB messages so they cannot trigger a stale mapping.
-        if (cc && (channel == 1 || channel == 2)
-            && input != nullptr && input->getName().containsIgnoreCase("DDJ-RB"))
+        // Dedicated DDJ-RB deck EQ routing must not depend on the CoreMIDI
+        // endpoint name (which can differ from the controller model name).
+        if (cc && (channel == 1 || channel == 2))
         {
             if (rawData1 == 39 || rawData1 == 43 || rawData1 == 47) return;
             if (rawData1 == 7 || rawData1 == 11 || rawData1 == 15)
@@ -2549,6 +2550,10 @@ public:
                     mappedAction=b.action; break;
                 }
         }
+        // Prevent stale EQ bindings on unrelated CCs from moving a second
+        // band. The six hardware EQ knobs were already handled above.
+        if (cc && (mappedAction.startsWith("LOW ") || mappedAction.startsWith("MID ")
+                   || mappedAction.startsWith("HIGH "))) return;
         if(mappedAction.isNotEmpty())
         {
             if(cc && mappedAction.startsWith("JOG BEND "))
@@ -2905,19 +2910,19 @@ public:
         channelLabelGainB.setBounds(colBX, 241, colW, 18);
         channelFaderB.setBounds(colBX + 5, 258, colW - 10, 58);
 
-        eqLabelLowA.setBounds(colAX, 316, colW, 18);
-        eqLowA.setBounds(colAX + 5, 332, colW - 10, 58);
+        eqLabelLowA.setBounds(colAX, 464, colW, 18);
+        eqLowA.setBounds(colAX + 5, 480, colW - 10, 58);
         eqLabelMidA.setBounds(colAX, 390, colW, 18);
         eqMidA.setBounds(colAX + 5, 406, colW - 10, 58);
-        eqLabelHighA.setBounds(colAX, 464, colW, 18);
-        eqHighA.setBounds(colAX + 5, 480, colW - 10, 58);
+        eqLabelHighA.setBounds(colAX, 316, colW, 18);
+        eqHighA.setBounds(colAX + 5, 332, colW - 10, 58);
 
-        eqLabelLowB.setBounds(colBX, 316, colW, 18);
-        eqLowB.setBounds(colBX + 5, 332, colW - 10, 58);
+        eqLabelLowB.setBounds(colBX, 464, colW, 18);
+        eqLowB.setBounds(colBX + 5, 480, colW - 10, 58);
         eqLabelMidB.setBounds(colBX, 390, colW, 18);
         eqMidB.setBounds(colBX + 5, 406, colW - 10, 58);
-        eqLabelHighB.setBounds(colBX, 464, colW, 18);
-        eqHighB.setBounds(colBX + 5, 480, colW - 10, 58);
+        eqLabelHighB.setBounds(colBX, 316, colW, 18);
+        eqHighB.setBounds(colBX + 5, 332, colW - 10, 58);
 
         // Keep both VU meters paired and centered between A and B channels.
         const int vuX = mixerX + (mixerW - 42) / 2;
