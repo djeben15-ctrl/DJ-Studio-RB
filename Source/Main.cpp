@@ -2181,6 +2181,7 @@ public:
         stopTimer();
         trackLoader.removeAllJobs(true, -1);
         midiInput.reset();
+        closeRbLedOutput();
         shutdownAudio();
         transportA.setSource(nullptr);
         transportB.setSource(nullptr);
@@ -2497,6 +2498,54 @@ public:
             }
             return;
         }
+        // Factory mode/pad routing for the RB. MIDI Learn above remains available.
+        // Handle these on the message thread and follow the software mode even
+        // when it was selected with the mouse instead of the physical button.
+        if (rbMidiInput.load() && message.isNoteOnOrOff())
+        {
+            const int ch = message.getChannel();
+            const int note = message.getNoteNumber();
+            const int modeNotes[] = {27, 30, 32, 34};
+            if (ch == 1 || ch == 2)
+            {
+                for (int mode = 0; mode < 4; ++mode)
+                {
+                    if (note != modeNotes[mode]) continue;
+                    if (notePress)
+                    {
+                        juce::Component::SafePointer<DJStudioRB> safe(this);
+                        juce::MessageManager::callAsync([safe,ch,mode] {
+                            if (safe != nullptr)
+                            {
+                                auto* modes = ch == 1 ? safe->padModesA : safe->padModesB;
+                                if (modes[mode].onClick) modes[mode].onClick();
+                                safe->refreshRbPadLeds();
+                            }
+                        });
+                    }
+                    return;
+                }
+            }
+            if ((ch == 8 || ch == 9) && note >= 0 && note < 64)
+            {
+                if (notePress)
+                {
+                    juce::Component::SafePointer<DJStudioRB> safe(this);
+                    juce::MessageManager::callAsync([safe,ch,note] {
+                        if (safe == nullptr) return;
+                        const int deck = ch - 8, pad = note & 7;
+                        const int mode = deck == 0 ? safe->activePadModeA : safe->activePadModeB;
+                        if ((note & 8) != 0 && mode == 0)
+                            safe->triggerHotCue(deck, pad, true);
+                        else if ((note & 8) == 0)
+                            safe->dispatchMappedMidiAction("PAD " + juce::String(pad + 1)
+                                + (deck == 0 ? " A" : " B"), 127);
+                        safe->refreshRbPadLeds();
+                    });
+                }
+                return;
+            }
+        }
         // Pioneer DDJ-RB MIDI protocol: Note 54 = platter touch;
         // CC34 = platter rotation; CC33 = outer jog rim (pitch bend).
         // MIDI channels 1/2 identify Deck A/B.
@@ -2725,9 +2774,98 @@ public:
         }
     }
 
+    // DDJ-RB official MIDI implementation: mode switches on deck channels
+    // 1/2, performance pads on channels 8/9. LED data is binary (0/127).
+    static bool isRbMidiName(const juce::String& name)
+    {
+        return name.toLowerCase().retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789").contains("ddjrb");
+    }
+
+    void rbLed(int channel, int note, bool on)
+    {
+        if (rbMidiOutput)
+            rbMidiOutput->sendMessageNow(juce::MidiMessage::noteOn(channel, note,
+                static_cast<juce::uint8>(on ? 127 : 0)));
+    }
+
+    void clearRbPadBank(int deck, int mode)
+    {
+        for (int pad = 0; pad < 8; ++pad)
+            rbLed(8 + deck, mode * 16 + pad, false);
+    }
+
+    void closeRbLedOutput()
+    {
+        if (rbMidiOutput)
+        {
+            const int modeNotes[] = {27, 30, 32, 34};
+            for (int deck = 0; deck < 2; ++deck)
+            {
+                for (int mode = 0; mode < 4; ++mode)
+                {
+                    clearRbPadBank(deck, mode);
+                    rbLed(1 + deck, modeNotes[mode], false);
+                }
+            }
+            rbMidiOutput.reset();
+        }
+        for (int deck = 0; deck < 2; ++deck)
+            rbLedMode[deck] = rbLedMask[deck] = -1;
+    }
+
+    void refreshRbPadLeds()
+    {
+        if (!rbMidiOutput) return;
+        const int modeNotes[] = {27, 30, 32, 34};
+        for (int deck = 0; deck < 2; ++deck)
+        {
+            const int mode = deck == 0 ? activePadModeA : activePadModeB;
+            int mask = 0;
+            if (mode == 0)
+            {
+                const auto* cues = deck == 0 ? hotCuePositionsA : hotCuePositionsB;
+                for (int pad = 0; pad < 8; ++pad)
+                    if (cues[pad] >= 0.0) mask |= 1 << pad;
+            }
+            else if (mode == 1)
+            {
+                // Loop size and Echo are available; AUTO LOOP and FLANGER
+                // indicate their actual latched state, not just availability.
+                mask = (1 << 1) | (1 << 2) | (1 << 7);
+                if (deck == 0 ? loopEnabledA : loopEnabledB) mask |= 1 << 3;
+                if ((deck == 0 ? flangerEnabledA : flangerEnabledB).load()) mask |= 1 << 6;
+            }
+            else if (mode == 2)
+            {
+                for (int pad = 0; pad < 2; ++pad)
+                    if ((deck == 0 ? stemEnabledA[pad] : stemEnabledB[pad]).load()) mask |= 1 << pad;
+            }
+            // SAMPLER has no playable pads yet.
+            if (rbLedMode[deck] != mode)
+            {
+                // Clear inactive banks before lighting the selected bank.
+                for (int k = 0; k < 4; ++k)
+                {
+                    if (k != mode) clearRbPadBank(deck, k);
+                    rbLed(1 + deck, modeNotes[k], false);
+                }
+                rbLed(1 + deck, modeNotes[mode], true);
+                rbLedMode[deck] = mode;
+                rbLedMask[deck] = -1;
+            }
+            if (rbLedMask[deck] == mask) continue;
+            for (int pad = 0; pad < 8; ++pad)
+                if (rbLedMask[deck] < 0 || ((rbLedMask[deck] ^ mask) & (1 << pad)) != 0)
+                    rbLed(8 + deck, mode * 16 + pad, (mask & (1 << pad)) != 0);
+            rbLedMask[deck] = mask;
+        }
+    }
+
     void refreshMidiDevices()
     {
         midiInput.reset();
+        closeRbLedOutput();
+        rbMidiInput.store(false);
         midiDeviceBox.clear(juce::dontSendNotification);
         const auto devices = juce::MidiInput::getAvailableDevices();
         for (int i = 0; i < devices.size(); ++i)
@@ -2748,6 +2886,8 @@ public:
     void connectMidiInput()
     {
         midiInput.reset();
+        closeRbLedOutput();
+        rbMidiInput.store(false);
         const auto devices = juce::MidiInput::getAvailableDevices();
         const int index = midiDeviceBox.getSelectedId() - 1;
         if (index < 0 || index >= devices.size())
@@ -2755,9 +2895,29 @@ public:
         midiInput = juce::MidiInput::openDevice(devices[index].identifier, this);
         if (midiInput != nullptr)
         {
+            rbMidiInput.store(isRbMidiName(devices[index].name));
+            if (rbMidiInput.load())
+            {
+                const auto outputs = juce::MidiOutput::getAvailableDevices();
+                int match = -1, count = 0;
+                for (int i = 0; i < outputs.size(); ++i)
+                {
+                    if (!isRbMidiName(outputs[i].name)) continue;
+                    if (outputs[i].identifier == devices[index].identifier
+                        || outputs[i].name == devices[index].name)
+                    { match = i; count = 1; break; }
+                    match = i; ++count;
+                }
+                if (count == 1)
+                    rbMidiOutput = juce::MidiOutput::openDevice(outputs[match].identifier);
+                refreshRbPadLeds();
+            }
             midiInput->start();
-            midiLabel.setText("MIDI conectado: " + devices[index].name, juce::dontSendNotification);
-            status.setText("Mueve un control físico para comprobar la señal MIDI.", juce::dontSendNotification);
+            midiLabel.setText("MIDI conectado: " + devices[index].name
+                + (rbMidiOutput ? " | LED OK" : ""), juce::dontSendNotification);
+            status.setText(rbMidiInput.load() && !rbMidiOutput
+                ? "DDJ-RB conectado: no se encontró una salida MIDI LED única. Revisa BUSCAR MIDI."
+                : "Mueve un control físico para comprobar la señal MIDI.", juce::dontSendNotification);
         }
         else
             midiLabel.setText("No se pudo abrir el dispositivo MIDI.", juce::dontSendNotification);
@@ -3009,6 +3169,10 @@ private:
     juce::ComboBox midiDeviceBox;
     juce::Label midiLabel;
     std::unique_ptr<juce::MidiInput> midiInput;
+    std::unique_ptr<juce::MidiOutput> rbMidiOutput;
+    std::atomic<bool> rbMidiInput{false};
+    int rbLedMode[2] = {-1, -1};
+    int rbLedMask[2] = {-1, -1};
     std::atomic<int> midiMessageCount{ 0 }, midiLastStatus{ 0 }, midiLastData1{ 0 }, midiLastData2{ 0 };
     juce::CriticalSection midiMappingLock;
     juce::Array<MidiBinding> midiBindings;
@@ -3553,6 +3717,7 @@ private:
                             pads[6].setToggleState((deckNumber==0 ? flangerEnabledA : flangerEnabledB).load(), juce::dontSendNotification);
                         }
                     }
+                    refreshRbPadLeds();
                 };
             }
             for (int i = 0; i < 8; ++i)
@@ -3828,6 +3993,8 @@ private:
 
     void timerCallback() override
     {
+        // Message thread only; changed LEDs are sent once, never from the audio callback.
+        refreshRbPadLeds();
         if (cuePrimingA.load(std::memory_order_acquire) && pitchSourceA.isStartPrimed())
         {
             cuePrimingA.store(false, std::memory_order_release);
