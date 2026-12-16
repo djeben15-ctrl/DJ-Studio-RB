@@ -3474,11 +3474,20 @@ private:
                 modes[i].setClickingTogglesState(true);
                 modes[i].setColour(juce::TextButton::buttonColourId, juce::Colour(35, 43, 54));
                 modes[i].setColour(juce::TextButton::textColourOffId, juce::Colours::white);
-                modes[i].setColour(juce::TextButton::textColourOnId, juce::Colour(35, 220, 205));
+                const juce::Colour modeColours[] = {juce::Colour(175,48,78), juce::Colour(45,105,200),
+                    juce::Colour(20,135,115), juce::Colour(110,78,160)};
+                modes[i].setColour(juce::TextButton::buttonOnColourId, modeColours[i]);
+                modes[i].setColour(juce::TextButton::textColourOnId, juce::Colours::white);
                 addAndMakeVisible(modes[i]);
                 modes[i].onClick = [this, modes, pads, deckNumber, i]
                 {
                     for (int j = 0; j < 4; ++j) modes[j].setToggleState(j == i, juce::dontSendNotification);
+                    // Clear colours from the previous pad mode before applying its own palette.
+                    for (int j=0;j<8;++j)
+                    {
+                        pads[j].setColour(juce::TextButton::buttonColourId, juce::Colour(30,35,45));
+                        pads[j].setColour(juce::TextButton::buttonOnColourId, juce::Colour(235,55,75));
+                    }
                     (deckNumber == 0 ? activePadModeA : activePadModeB) = i;
                     if (i != 1)
                     {
@@ -3531,6 +3540,18 @@ private:
                         status.setText("DECK " + juce::String(deckNumber == 0 ? "A" : "B")
                             + ": modo " + modes[i].getButtonText() + ".", juce::dontSendNotification);
                         if (i == 0) refreshHotCuePads(deckNumber);
+                        if (i == 1)
+                        {
+                            for (int j : {1,2,3,6,7})
+                            {
+                                const auto colour = j<=2 ? juce::Colour(45,105,185)
+                                    : j==3 ? juce::Colour(20,145,115)
+                                    : j==6 ? juce::Colour(125,70,185) : juce::Colour(190,105,35);
+                                pads[j].setColour(juce::TextButton::buttonColourId, colour);
+                                pads[j].setColour(juce::TextButton::buttonOnColourId, colour.brighter(0.65f));
+                            }
+                            pads[6].setToggleState((deckNumber==0 ? flangerEnabledA : flangerEnabledB).load(), juce::dontSendNotification);
+                        }
                     }
                 };
             }
@@ -3723,6 +3744,8 @@ private:
         setupPerformance(padModesA, hotCuePadsA, loopInButtonA, loopOutButtonA, reloopButtonA, 0);
         setupPerformance(padModesB, hotCuePadsB, loopInButtonB, loopOutButtonB, reloopButtonB, 1);
         refreshHotCuePads(0); refreshHotCuePads(1);
+        padModesA[0].setToggleState(true, juce::dontSendNotification);
+        padModesB[0].setToggleState(true, juce::dontSendNotification);
 
         for (auto* button : { &cueA, &cueB })
         {
