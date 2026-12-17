@@ -1,0 +1,178 @@
+#pragma once
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+namespace rbsmart
+{
+struct Hit
+{
+    std::string artist, title, key, genre, path, yearKind;
+    int year = 0, rank = 0;
+    double bpm = 0;
+};
+
+inline std::string trim(std::string s)
+{
+    auto b = s.find_first_not_of(" \r\n\t");
+    if (b == std::string::npos) return {};
+    return s.substr(b, s.find_last_not_of(" \r\n\t") - b + 1);
+}
+inline std::string lower(std::string s)
+{
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+inline std::string normal(std::string s)
+{
+    s = lower(s);
+    std::string out;
+    for (unsigned char c : s) if (std::isalnum(c) || c >= 128) out += static_cast<char>(c);
+    return out;
+}
+inline std::string camelot(int note, bool minor)
+{
+    static const int major[] = {8,3,10,5,12,7,2,9,4,11,6,1};
+    static const int min[]   = {5,12,7,2,9,4,11,6,1,8,3,10};
+    if (note < 0 || note > 11) return {};
+    return std::to_string(minor ? min[note] : major[note]) + (minor ? "A" : "B");
+}
+inline std::string key(std::string s)
+{
+    s = lower(trim(s));
+    if (s.empty()) return {};
+    // Camelot codes are accepted as-is, including lowercase and surrounding spaces.
+    if (std::isdigit(static_cast<unsigned char>(s[0])) && s.size() >= 2)
+    {
+        auto mode = s.back();
+        auto n = std::atoi(s.c_str());
+        if (n >= 1 && n <= 12 && (mode == 'a' || mode == 'b')
+            && s == std::to_string(n) + mode)
+            return std::to_string(n) + static_cast<char>(std::toupper(mode));
+        return {};
+    }
+    // C, C#, Db, C minor, Cm, etc. Reject ambiguous/multiple keys.
+    if (s[0] < 'a' || s[0] > 'g') return {};
+    static const int notes[] = {9,11,0,2,4,5,7};
+    int n = notes[s[0] - 'a'], i = 1;
+    if (s.size() > 1 && s[1] == '#') { n++; i++; }
+    else if (s.size() > 1 && s[1] == 'b') { n--; i++; }
+    auto mode = trim(s.substr(static_cast<size_t>(i)));
+    if (!mode.empty() && mode != "m" && mode != "min" && mode != "minor"
+        && mode != "maj" && mode != "major") return {};
+    return camelot((n + 12) % 12, mode == "m" || mode == "min" || mode == "minor");
+}
+inline bool compatible(const std::string& a, const std::string& b)
+{
+    if (a.empty() || b.empty()) return false;
+    if (a == b) return true;
+    const int x = std::atoi(a.c_str()), y = std::atoi(b.c_str());
+    return (x == y && a.back() != b.back()) ||
+        (a.back() == b.back() && (std::abs(x-y) == 1 || std::abs(x-y) == 11));
+}
+inline std::vector<std::vector<std::string>> csv(const std::string& text)
+{
+    std::vector<std::vector<std::string>> rows;
+    std::vector<std::string> row;
+    std::string field;
+    bool quoted = false;
+    for (size_t i=0; i<text.size(); ++i)
+    {
+        char c = text[i];
+        if (c == '"')
+        {
+            if (quoted && i+1 < text.size() && text[i+1] == '"') { field += '"'; ++i; }
+            else if (quoted || field.empty()) quoted = !quoted;
+            else field += c;
+        }
+        else if (!quoted && (c == ',' || c == '\n'))
+        {
+            row.push_back(trim(field)); field.clear();
+            if (c == '\n') { rows.push_back(std::move(row)); row.clear(); }
+        }
+        else if (c != '\r') field += c;
+    }
+    if (quoted) return {}; // invalid/incomplete download
+    if (!field.empty() || !row.empty()) { row.push_back(trim(field)); rows.push_back(std::move(row)); }
+    return rows;
+}
+inline std::vector<Hit> parseCatalog(const std::string& text, bool remote = false)
+{
+    auto rows = csv(text);
+    if (rows.empty()) return {};
+    auto header = rows.front();
+    if (!header.empty() && header[0].compare(0,3,"\xef\xbb\xbf")==0) header[0].erase(0,3);
+    for (auto& h : header) h = lower(h);
+    auto index = [&](const std::string& h){
+        auto it=std::find(header.begin(),header.end(),h);
+        return it == header.end() ? -1 : static_cast<int>(it-header.begin());
+    };
+    const bool chart = index("song") >= 0 && index("date") >= 0 && index("weeks_at_number_one") >= 0;
+    auto artist = index("artist"), title = index(chart ? "song" : "title");
+    auto year = index(chart ? "date" : "year"), k = index(chart ? "simplified_key" : "key");
+    auto bpm = index("bpm"), rank = index("rank"), genre = index(chart ? "cdr_genre" : "genre");
+    auto path = index("path"), kind = index("year_kind");
+    if (artist < 0 || title < 0 || year < 0 || k < 0 || (!chart && rank < 0)) return {};
+    std::vector<Hit> out;
+    for (size_t i=1; i<rows.size(); ++i)
+    {
+        const auto& r = rows[i];
+        auto get=[&](int j){return j >= 0 && static_cast<size_t>(j)<r.size()?r[static_cast<size_t>(j)]:std::string{};};
+        Hit h;
+        h.artist=get(artist); h.title=get(title); h.key=key(get(k)); h.genre=get(genre);
+        h.year=std::atoi(get(year).c_str()); h.bpm=std::atof(get(bpm).c_str());
+        h.rank=chart?1:std::atoi(get(rank).c_str());
+        // Do not let an Internet catalog set a path on this machine.
+        h.path=remote?std::string{}:get(path);
+        h.yearKind=chart?"chart":(get(kind)=="chart"?"chart":"release");
+        if (h.year>=1900 && h.year<=2100 && h.rank>0 && !h.artist.empty() && !h.title.empty())
+            out.push_back(std::move(h));
+    }
+    return out;
+}
+inline std::string quote(const std::string& s)
+{
+    std::string out="\"";
+    for(char c:s) { if(c=='"') out+='"'; out+=c; }
+    return out+'"';
+}
+inline std::string serialize(const std::vector<Hit>& hits)
+{
+    std::string s="artist,title,year,key,bpm,rank,genre,path,year_kind\n";
+    for(const auto& h:hits)
+        s+=quote(h.artist)+","+quote(h.title)+","+std::to_string(h.year)+","+quote(h.key)+","+
+          std::to_string(h.bpm)+","+std::to_string(h.rank)+","+quote(h.genre)+","+quote(h.path)+","+quote(h.yearKind)+"\n";
+    return s;
+}
+inline bool matchesFile(const Hit& h, const std::string& name)
+{
+    auto f=normal(name), a=normal(h.artist), t=normal(h.title);
+    return !a.empty() && !t.empty() && (f==a+t || f==t+a);
+}
+inline std::vector<Hit> recommend(const std::vector<Hit>& hits, int year, const std::string& tonic,
+                                  double bpm, bool harmonics, const std::string& artist,
+                                  const std::string& title)
+{
+    std::vector<Hit> out;
+    if (year<=0 || tonic.empty()) return out;
+    for(const auto& h:hits)
+    {
+        if(h.year!=year || !(harmonics?compatible(tonic,h.key):tonic==h.key)) continue;
+        if(normal(h.artist)==normal(artist) && normal(h.title)==normal(title)) continue;
+        if(std::any_of(out.begin(),out.end(),[&](const Hit& old){
+            return normal(old.artist)==normal(h.artist) && normal(old.title)==normal(h.title);})) continue;
+        out.push_back(h);
+    }
+    auto diff=[bpm](const Hit& h){return bpm>0 && h.bpm>0?std::abs(h.bpm-bpm):999.0;};
+    std::stable_sort(out.begin(),out.end(),[&](const Hit& a,const Hit& b){
+        if((a.key==tonic)!=(b.key==tonic)) return a.key==tonic;
+        if(a.rank!=b.rank) return a.rank<b.rank;
+        return diff(a)<diff(b);
+    });
+    if(out.size()>50) out.resize(50);
+    return out;
+}
+}

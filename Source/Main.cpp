@@ -1,4 +1,5 @@
 #include <juce_audio_utils/juce_audio_utils.h>
+#include "SmartMixPanel.h"
 #include <SoundTouch.h>
 #include <rubberband/RubberBandStretcher.h>
 #include <memory>
@@ -523,6 +524,7 @@ class MusicLibraryPanel : public juce::Component, private juce::ListBoxModel
 public:
     std::function<void(int, const juce::File&)> onLoadTrack;
     std::function<void()> onClose;
+    std::function<void(const juce::Array<juce::File>&)> onLibraryChanged;
 
     MusicLibraryPanel()
     {
@@ -639,6 +641,7 @@ private:
                 allTracks.add(file);
         }
         refreshFilteredTracks();
+        if (onLibraryChanged) onLibraryChanged(allTracks);
         info.setText(juce::String(allTracks.size()) + " canciones encontradas en: " +
                      folder.getFileName(), juce::dontSendNotification);
     }
@@ -1137,6 +1140,7 @@ public:
         libraryButton.setButtonText("BIBLIOTECA");
         libraryButton.onClick = [this]
         {
+            smartMixPanel.setVisible(false);
             libraryPanel.setVisible(true);
             libraryPanel.toFront(true);
         };
@@ -1149,6 +1153,27 @@ public:
         libraryPanel.onClose = [this] { libraryPanel.setVisible(false); };
         addAndMakeVisible(libraryPanel);
         libraryPanel.setVisible(false);
+        smartMixButton.setButtonText("SMART MIX");
+        smartMixButton.onClick = [this]
+        {
+            libraryPanel.setVisible(false);
+            smartMixPanel.setVisible(true);
+            smartMixPanel.toFront(true);
+        };
+        addAndMakeVisible(smartMixButton);
+        smartMixPanel.onClose = [this] { smartMixPanel.setVisible(false); };
+        smartMixPanel.onCount = [this](int count)
+        {
+            smartMixButton.setButtonText(count > 0 ? "SMART MIX (" + juce::String(count) + ")" : "SMART MIX");
+        };
+        smartMixPanel.onLoad = [this](int deck, const juce::File& file)
+        {
+            smartMixPanel.setVisible(false);
+            loadTrackFromFile(deck, file);
+        };
+        libraryPanel.onLibraryChanged = [this](const juce::Array<juce::File>& files) { smartMixPanel.setLibrary(files); };
+        addAndMakeVisible(smartMixPanel);
+        smartMixPanel.setVisible(false);
 
         // A 30 Hz UI refresh reduces message-thread load on older Intel Macs.
         // Poll scratch handoff frequently so the deck resumes with minimal latency.
@@ -1526,6 +1551,8 @@ public:
         midiDeviceBox.setBounds(margin + 132, 62, 230, 24);
         refreshMidiButton.setBounds(margin + 370, 62, 110, 24);
         libraryPanel.setBounds(getLocalBounds());
+        smartMixPanel.setBounds(getLocalBounds());
+        smartMixButton.setBounds(margin + 10, 22, 180, 34);
 
         // Equal-width decks, mirrored around the centered mixer.
         deckA.setBounds(margin, deckY, deckW, deckH);
@@ -1742,6 +1769,8 @@ private:
     juce::TextButton headphoneCueAButton{ "CUE A" }, headphoneCueBButton{ "CUE B" };
     std::atomic<bool> headphoneCueA{ false }, headphoneCueB{ false };
     MusicLibraryPanel libraryPanel;
+    juce::TextButton smartMixButton;
+    SmartMixPanel smartMixPanel;
     juce::GroupComponent deckA, deckB;
     juce::TextButton loadA{"CARGAR"};
     juce::TextButton playA{"PLAY"};
@@ -2799,6 +2828,7 @@ private:
         auto jobState = std::make_shared<std::atomic<int>>(stemsReady ? 0 : 1);
         jobSlot = jobState;
         loadedFile = file;
+        smartMixPanel.trackLoaded(deckNumber, file, decodedAudio, sourceSampleRate, detectedBpm, reader->metadataValues);
         if (stemsReady)
         {
             jobState->store(0);

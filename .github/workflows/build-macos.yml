@@ -3,7 +3,7 @@ name: Build DJ Studio RB for macOS High Sierra
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, smart-mix-beta]
     paths:
       - 'CMakeLists.txt'
       - 'Source/**'
@@ -23,6 +23,13 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+
+      - name: Test Smart Mix core
+        run: |
+          if test -f tests/smart_mix_tests.cpp; then
+            clang++ -std=c++17 -Wall -Wextra -I Source tests/smart_mix_tests.cpp -o /tmp/rb-smart-mix-tests
+            /tmp/rb-smart-mix-tests
+          fi
 
       - name: Configure CMake
         run: |
@@ -44,6 +51,7 @@ jobs:
           mkdir -p dist/package/scripts
           cp scripts/stems.py scripts/install_stems_macos.sh dist/package/scripts/
           cp requirements-stems.txt "Instalar STEMS.command" README-STEMS-AUTO-INSTALL.md dist/package/
+          if test -f README-SMART-MIX.md; then cp README-SMART-MIX.md dist/package/; fi
           chmod +x dist/package/"Instalar STEMS.command" dist/package/scripts/install_stems_macos.sh
           # Include the app and the first-run STEMS installer in one distributable ZIP.
           ditto -c -k --sequesterRsrc --keepParent dist/package \
