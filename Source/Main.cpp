@@ -1773,6 +1773,7 @@ private:
     std::atomic<bool> stemEnabledA[4] = { true, true, true, true };
     std::atomic<bool> stemEnabledB[4] = { true, true, true, true };
     juce::File loadedTrackA, loadedTrackB;
+    juce::StringPairArray trackMetadataA, trackMetadataB;
     juce::DatagramSocket liveAssistReceiver, liveAssistSender;
     bool liveAssistReceiverReady = false;
     int liveAssistActiveDeck = 0;
@@ -2253,8 +2254,8 @@ private:
         auto acknowledgement = juce::var(new juce::DynamicObject());
         acknowledgement.getDynamicObject()->setProperty("type", "helloAck");
         sendLiveAssistMessage(acknowledgement);
-        if (loadedTrackA.existsAsFile()) sendLiveAssistTrack(0, loadedTrackA, detectedBpmA);
-        if (loadedTrackB.existsAsFile()) sendLiveAssistTrack(1, loadedTrackB, detectedBpmB);
+        if (loadedTrackA.existsAsFile()) sendLiveAssistTrack(0, loadedTrackA, detectedBpmA, trackMetadataA);
+        if (loadedTrackB.existsAsFile()) sendLiveAssistTrack(1, loadedTrackB, detectedBpmB, trackMetadataB);
         sendLiveAssistActive(liveAssistActiveDeck);
     }
 
@@ -2875,12 +2876,14 @@ private:
         }
 
         auto& loadedFile = (deckNumber == 0 ? loadedTrackA : loadedTrackB);
+        auto& savedMetadata = (deckNumber == 0 ? trackMetadataA : trackMetadataB);
         auto& jobSlot = (deckNumber == 0 ? stemsJobA : stemsJobB);
         auto jobState = std::make_shared<std::atomic<int>>(stemsReady ? 0 : 1);
         jobSlot = jobState;
         loadedFile = file;
+        savedMetadata = reader->metadataValues;
         liveAssistActiveDeck = deckNumber;
-        sendLiveAssistTrack(deckNumber, file, detectedBpm, reader->metadataValues);
+        sendLiveAssistTrack(deckNumber, file, detectedBpm, savedMetadata);
         sendLiveAssistActive(deckNumber);
         if (stemsReady)
         {
