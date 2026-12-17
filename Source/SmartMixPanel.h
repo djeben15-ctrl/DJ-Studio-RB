@@ -32,7 +32,7 @@ public:
     std::function<void(int)> onCount;
     SmartMixPanel()
     {
-        heading.setText("RB LIVE ASSIST",juce::dontSendNotification);
+        heading.setText("RB SMART MIX",juce::dontSendNotification);
         heading.setFont(juce::Font(19.0f,juce::Font::bold));
         heading.setColour(juce::Label::textColourId,juce::Colour(230,240,248));
         addAndMakeVisible(heading);
