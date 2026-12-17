@@ -1,71 +1,47 @@
-name: Build DJ Studio RB for macOS High Sierra
-
+name: Build RB Smart Mix Universal for macOS High Sierra
 on:
   workflow_dispatch:
   push:
-    branches: [main, smart-mix-beta, smart-mix-live-v2, smart-mix-standalone]
+    branches: [smart-mix-universal]
     paths:
-      - 'CMakeLists.txt'
       - 'Source/**'
-      - 'scripts/**'
-      - 'requirements-stems.txt'
-      - 'Instalar STEMS.command'
-      - 'README-STEMS-AUTO-INSTALL.md'
-      - 'README-RB-SMART-MIX-STANDALONE.md'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - 'TUTORIAL-RB-SMART-MIX-UNIVERSAL.md'
       - '.github/workflows/build-macos.yml'
-
 permissions:
   contents: read
-
 jobs:
   build:
-    name: Build Intel app for macOS 10.13+
+    name: Build independent Intel assistant
     runs-on: macos-15-intel
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Test Smart Mix core
         run: |
-          if test -f tests/smart_mix_tests.cpp; then
-            clang++ -std=c++17 -Wall -Wextra -I Source tests/smart_mix_tests.cpp -o /tmp/rb-smart-mix-tests
-            /tmp/rb-smart-mix-tests
-          fi
-
-      - name: Configure CMake
+          clang++ -std=c++17 -Wall -Wextra -I Source tests/smart_mix_tests.cpp -o /tmp/rb-smart-mix-tests
+          /tmp/rb-smart-mix-tests
+      - name: Configure independent app
         run: |
-          cmake -S . -B build \
+          cmake -S . -B build -DRB_SMART_MIX_ONLY=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13 \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-
       - name: Build application
-        run: cmake --build build --config Release --parallel 2
-
-      - name: Package macOS app as ZIP
+        run: cmake --build build --config Release --target RBSmartMix --parallel 2
+      - name: Package standalone ZIP
         run: |
-          APP_PATH="build/DJStudioRB_artefacts/Release/DJ Studio RB.app"
-          SMART_MIX_PATH="build/RBSmartMix_artefacts/Release/RB Smart Mix.app"
+          APP_PATH="build/RBSmartMix_artefacts/Release/RB Smart Mix Universal.app"
           test -d "$APP_PATH"
-          test -d "$SMART_MIX_PATH"
-          mkdir -p dist/package
-          cp -R "$APP_PATH" dist/package/
-          cp -R "$SMART_MIX_PATH" dist/package/
-          mkdir -p dist/package/scripts
-          cp scripts/stems.py scripts/install_stems_macos.sh dist/package/scripts/
-          cp requirements-stems.txt "Instalar STEMS.command" README-STEMS-AUTO-INSTALL.md dist/package/
-          cp README-RB-SMART-MIX-STANDALONE.md dist/package/
-          if test -f README-SMART-MIX.md; then cp README-SMART-MIX.md dist/package/; fi
-          chmod +x dist/package/"Instalar STEMS.command" dist/package/scripts/install_stems_macos.sh
-          # Include the app and the first-run STEMS installer in one distributable ZIP.
-          ditto -c -k --sequesterRsrc --keepParent dist/package \
-            "dist/DJ-Studio-RB-and-RB-Smart-Mix-macOS-Intel.zip"
-
-      - name: Upload installer
+          mkdir -p dist/RB-Smart-Mix-Universal
+          cp -R "$APP_PATH" dist/RB-Smart-Mix-Universal/
+          cp TUTORIAL-RB-SMART-MIX-UNIVERSAL.md dist/RB-Smart-Mix-Universal/
+          ditto -c -k --sequesterRsrc --keepParent dist/RB-Smart-Mix-Universal "dist/RB-Smart-Mix-Universal-V1.0-macOS-Intel.zip"
+      - name: Upload independent ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.ref_name == 'smart-mix-standalone' && 'DJ-Studio-RB-plus-RB-Smart-Mix-macOS-High-Sierra' || 'DJ-Studio-RB-macOS-High-Sierra' }}
-          path: dist/DJ-Studio-RB-and-RB-Smart-Mix-macOS-Intel.zip
+          name: RB-Smart-Mix-Universal-V1.0-macOS-High-Sierra
+          path: dist/RB-Smart-Mix-Universal-V1.0-macOS-Intel.zip
           if-no-files-found: error
           retention-days: 14

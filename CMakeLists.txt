@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.22)
 
 project(DJStudioRB VERSION 0.1.0 LANGUAGES C CXX)
 
+option(RB_SMART_MIX_ONLY "Build only the independent assistant" OFF)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
@@ -30,6 +32,11 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(SoundTouch)
 
+if(TARGET SoundTouch)
+    target_compile_definitions(SoundTouch PUBLIC SOUNDTOUCH_FLOAT_SAMPLES)
+endif()
+
+if(NOT RB_SMART_MIX_ONLY)
 # Rubber Band provides the real-time time-stretch engine for KEY LOCK.
 # It is incorporated via its supported single-file build under GPL-2.0-or-later.
 FetchContent_Declare(
@@ -45,13 +52,6 @@ endif()
 # The single-file build uses Apple's Accelerate/vDSP implementation on macOS.
 # Keep Rubber Band source files in their upstream tree so relative includes work.
 # The app links Accelerate below.
-# The application uses float audio samples. SoundTouch itself must be compiled
-# with the same sample type; defining this only on DJStudioRB creates an ABI
-# mismatch between the app headers and the SoundTouch library implementation.
-if(TARGET SoundTouch)
-    target_compile_definitions(SoundTouch PUBLIC SOUNDTOUCH_FLOAT_SAMPLES)
-endif()
-
 juce_add_gui_app(DJStudioRB
     PRODUCT_NAME "DJ Studio RB"
     COMPANY_NAME "DJ Studio RB"
@@ -84,12 +84,14 @@ target_link_libraries(DJStudioRB
         "-framework Accelerate"
 )
 
+endif()
+
 # RB Smart Mix is a separate desktop application. It shares the recommendation
 # engine with DJ Studio RB but runs in its own process and window.
 juce_add_gui_app(RBSmartMix
-    PRODUCT_NAME "RB Smart Mix"
+    PRODUCT_NAME "RB Smart Mix Universal"
     COMPANY_NAME "DJ Studio RB"
-    BUNDLE_ID "com.djstudiorb.smartmix"
+    BUNDLE_ID "com.djstudiorb.smartmix.universal"
 )
 
 target_sources(RBSmartMix

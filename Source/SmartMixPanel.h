@@ -188,6 +188,18 @@ public:
             selected=deck;startAnalysis(deck);showReference();maybeLookupRelease(deck);
         }
     }
+    // Universal references stay on whichever virtual deck the user selected.
+    void setManualReference(const juce::File& file)
+    {
+        trackLoadedFromFile(selected, file, 0.0);
+    }
+    void setDirectLoadAvailable(bool connected)
+    {
+        loadA.setButtonText(connected ? "Cargar A" : "Ver en Finder");
+        loadB.setButtonText(connected ? "Cargar B" : "Usar como referencia");
+        loadA.setTooltip(connected ? "Envía al deck A" : "Muestra la pista para arrastrarla al DJ");
+        loadB.setTooltip(connected ? "Envía al deck B" : "Analiza la sugerencia como nueva referencia");
+    }
     void setLibrary(const juce::Array<juce::File>& files)
     {
         libraryIndex.clear();
@@ -744,6 +756,16 @@ private:
         if(onCount)onCount(static_cast<int>(results.size()));
     }
     int getNumRows() override {return static_cast<int>(results.size());}
+    // JUCE ListBox starts a native external file drag via the root container.
+    juce::var getDragSourceDescription(const juce::SparseSet<int>& rows) override
+    {
+        if(rows.size()!=1) return {};
+        const int row=rows[0];
+        if(row<0 || static_cast<size_t>(row)>=resolvedFiles.size()) return {};
+        const auto& f=resolvedFiles[static_cast<size_t>(row)];
+        if(!f.existsAsFile()) return {};
+        return f.getFullPathName();
+    }
     void paintListBoxItem(int row,juce::Graphics& g,int w,int h,bool sel) override
     {
         if(row<0||static_cast<size_t>(row)>=results.size())return;
