@@ -155,6 +155,7 @@ public:
         d.bpm = bpm;
         d.artist = metadata.getValue("artist", {});
         d.title = metadata.getValue("title", file.getFileNameWithoutExtension());
+        if (d.title.isEmpty()) d.title = file.getFileNameWithoutExtension();
         d.year = metadata.getValue("date", metadata.getValue("year", {})).substring(0, 4);
         d.yearOrigin = d.year.isNotEmpty() ? "etiqueta" : "";
         d.key = metadata.getValue("initialkey", metadata.getValue("key", {}));
@@ -166,7 +167,7 @@ public:
         if (split > 0)
         {
             if (d.artist.isEmpty()) d.artist = name.substring(0, split).trim();
-            if (d.title == name) d.title = name.substring(split + 3).trim();
+            if (d.title == name || d.title.isEmpty()) d.title = name.substring(split + 3).trim();
         }
         lastActive = deck;
         if (deckChoice.getSelectedId() == 1)
