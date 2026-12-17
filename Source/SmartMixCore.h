@@ -10,7 +10,7 @@ namespace rbsmart
 {
 struct Hit
 {
-    std::string artist, title, key, genre, path, yearKind;
+    std::string artist, title, key, genre, path, yearKind, revision;
     int year = 0, rank = 0;
     double bpm = 0;
 };
@@ -114,7 +114,7 @@ inline std::vector<Hit> parseCatalog(const std::string& text, bool remote = fals
     auto artist = index("artist"), title = index(chart ? "song" : "title");
     auto year = index(chart ? "date" : "year"), k = index(chart ? "simplified_key" : "key");
     auto bpm = index("bpm"), rank = index("rank"), genre = index(chart ? "cdr_genre" : "genre");
-    auto path = index("path"), kind = index("year_kind");
+    auto path = index("path"), kind = index("year_kind"), revision = index("revision");
     if (artist < 0 || title < 0 || year < 0 || k < 0 || (!chart && rank < 0)) return {};
     std::vector<Hit> out;
     for (size_t i=1; i<rows.size(); ++i)
@@ -127,8 +127,9 @@ inline std::vector<Hit> parseCatalog(const std::string& text, bool remote = fals
         h.rank=chart?1:std::atoi(get(rank).c_str());
         // Do not let an Internet catalog set a path on this machine.
         h.path=remote?std::string{}:get(path);
-        h.yearKind=chart?"chart":(get(kind)=="chart"?"chart":"release");
-        if (h.year>=1900 && h.year<=2100 && h.rank>0 && !h.artist.empty() && !h.title.empty())
+        h.yearKind=chart?"chart":(get(kind)=="chart"?"chart":((!remote&&get(kind)=="library")?"library":"release"));
+        h.revision=remote?std::string{}:get(revision);
+        if (((h.year>=1900 && h.year<=2100)||(h.yearKind=="library"&&h.year==0)) && h.rank>0 && !h.artist.empty() && !h.title.empty())
             out.push_back(std::move(h));
     }
     return out;
@@ -141,10 +142,10 @@ inline std::string quote(const std::string& s)
 }
 inline std::string serialize(const std::vector<Hit>& hits)
 {
-    std::string s="artist,title,year,key,bpm,rank,genre,path,year_kind\n";
+    std::string s="artist,title,year,key,bpm,rank,genre,path,year_kind,revision\n";
     for(const auto& h:hits)
         s+=quote(h.artist)+","+quote(h.title)+","+std::to_string(h.year)+","+quote(h.key)+","+
-          std::to_string(h.bpm)+","+std::to_string(h.rank)+","+quote(h.genre)+","+quote(h.path)+","+quote(h.yearKind)+"\n";
+          std::to_string(h.bpm)+","+std::to_string(h.rank)+","+quote(h.genre)+","+quote(h.path)+","+quote(h.yearKind)+","+quote(h.revision)+"\n";
     return s;
 }
 inline bool matchesFile(const Hit& h, const std::string& name)
@@ -157,10 +158,11 @@ inline std::vector<Hit> recommend(const std::vector<Hit>& hits, int year, const 
                                   const std::string& title, int yearTolerance = 0)
 {
     std::vector<Hit> out;
-    if (year<=0 || tonic.empty()) return out;
+    const bool anyYear=yearTolerance<0;
+    if ((!anyYear&&year<=0) || tonic.empty()) return out;
     for(const auto& h:hits)
     {
-        if(std::abs(h.year-year)>yearTolerance || !(harmonics?compatible(tonic,h.key):tonic==h.key)) continue;
+        if((!anyYear&&(h.year<=0||std::abs(h.year-year)>yearTolerance)) || !(harmonics?compatible(tonic,h.key):tonic==h.key)) continue;
         if(normal(h.artist)==normal(artist) && normal(h.title)==normal(title)) continue;
         if(std::any_of(out.begin(),out.end(),[&](const Hit& old){
             return normal(old.artist)==normal(h.artist) && normal(old.title)==normal(h.title);})) continue;
@@ -168,7 +170,7 @@ inline std::vector<Hit> recommend(const std::vector<Hit>& hits, int year, const 
     }
     auto diff=[bpm](const Hit& h){return bpm>0 && h.bpm>0?std::abs(h.bpm-bpm):999.0;};
     std::stable_sort(out.begin(),out.end(),[&](const Hit& a,const Hit& b){
-        if(std::abs(a.year-year)!=std::abs(b.year-year)) return std::abs(a.year-year)<std::abs(b.year-year);
+        if(!anyYear&&std::abs(a.year-year)!=std::abs(b.year-year)) return std::abs(a.year-year)<std::abs(b.year-year);
         if((a.key==tonic)!=(b.key==tonic)) return a.key==tonic;
         if(a.rank!=b.rank) return a.rank<b.rank;
         return diff(a)<diff(b);

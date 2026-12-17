@@ -96,6 +96,12 @@ juce_add_gui_app(RBSmartMix
     BUNDLE_ID "com.djstudiorb.smartmix.universal"
 )
 
+juce_add_binary_data(RBSmartMixHits
+    NAMESPACE RBHitsData
+    HEADER_NAME RBHitsData.h
+    SOURCES Resources/billboard_hits.csv
+)
+
 target_sources(RBSmartMix
     PRIVATE
         Source/LiveAssistMain.cpp
@@ -104,6 +110,7 @@ target_sources(RBSmartMix
 
 target_compile_definitions(RBSmartMix
     PRIVATE
+        RB_SMART_MIX_BUNDLED=1
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         SOUNDTOUCH_FLOAT_SAMPLES
@@ -111,6 +118,7 @@ target_compile_definitions(RBSmartMix
 
 target_link_libraries(RBSmartMix
     PRIVATE
+        RBSmartMixHits
         juce::juce_audio_utils
         juce::juce_dsp
         SoundTouch

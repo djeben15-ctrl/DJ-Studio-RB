@@ -1,4 +1,4 @@
-# RB Smart Mix Universal V1.1
+# RB Smart Mix Universal V1.2
 Aplicación independiente para Mac Intel, objetivo macOS 10.13 High Sierra. No reemplaza ni instala DJ Studio RB. Cierra cualquier instancia anterior de RB Smart Mix antes de usar esta edición.
 
 ## Instalación
@@ -29,3 +29,10 @@ Los datos deben ser reales; las canciones con key faltante no pueden satisfacer 
 
 ## Requisitos y límites
 El modelo musical y los archivos se analizan en segundo plano. No se instala STEMS ni se modifica tu mezclador, biblioteca de audio o MIDI. La conexión automática requiere la versión compatible con el puente RB; el modo manual sirve también sin DJ Studio RB. La compilación se configura para Intel 10.13; verifica la apertura y el arrastre de archivos en el Mac real.
+
+## V1.2: recomendaciones desde la primera apertura
+Se incluye un catálogo offline de 1177 registros de éxitos #1 de la lista Billboard Hot 100, de 1958 al 11/01/2025. El año de la lista no es necesariamente el de estreno. No contiene canciones ni letras, solamente metadatos. La casilla Internet permite actualizar y consultar datos adicionales; no es necesaria para usar el catálogo incluido.
+
+Si no aparece ninguna sugerencia, prueba Cercanas o Solo Key. Solo Key elimina expresamente la condición del año, conserva la compatibilidad tonal y ordena por tonalidad exacta, ranking y cercanía de BPM. Si la tonalidad no se conoce, corrígela en Ajustes. Solo año de estreno excluye los registros de listas y los archivos locales no verificados.
+
+Al elegir BIBLIOTECA se indexan las etiquetas de tus canciones sin analizar las ondas de todos los archivos. Las pistas locales con información suficiente se muestran como LOCAL (sin ranking): no se afirma que hayan sido éxitos. Si faltan claves, entra en Ajustes > Analizar Keys de biblioteca, idealmente con el mezclador detenido; la estimación usa un hilo de trabajo y guarda los resultados por archivo y fecha de modificación. No se inventa año cuando no existe información; usa Solo Key para sugerencias sin año. El análisis tonal de audio es estimativo. Comprueba la compatibilidad a oído. 
