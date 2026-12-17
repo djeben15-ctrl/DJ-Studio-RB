@@ -6,6 +6,9 @@
 #include <cstring>
 #include <atomic>
 #include <unordered_map>
+#include <vector>
+#include <cmath>
+#include <BPMDetect.h>
 
 class SmartMixPanel final : public juce::Component, private juce::ListBoxModel
 {
@@ -50,7 +53,7 @@ public:
             b->setColour(juce::TextButton::textColourOnId,juce::Colours::white);
         }
         import.setButtonText("Importar CSV"); refresh.setButtonText("Actualizar hits");
-        close.setButtonText("Cerrar programa"); apply.setButtonText("Buscar");
+        close.setButtonText("Cerrar"); apply.setButtonText("Buscar");
         loadA.setButtonText("Cargar A"); loadB.setButtonText("Cargar B");
         settings.setButtonText("Ajustes"); exact.setButtonText("Año + Key");
         harmonic.setButtonText("Armónica"); wide.setButtonText("Cercanas");
@@ -764,37 +767,3 @@ private:
     }
 };
 
-
-// A separate non-modal companion window leaves both decks and the library usable.
-class SmartMixWindow final : public juce::DocumentWindow
-{
-public:
-    std::function<void()> onDismiss;
-    explicit SmartMixWindow(SmartMixPanel& panel)
-        : juce::DocumentWindow("RB Live Assist",juce::Colour(17,23,34),juce::DocumentWindow::closeButton)
-    {
-        setUsingNativeTitleBar(true);
-        setContentNonOwned(&panel,false);
-        setResizable(true,false);
-        setResizeLimits(350,460,650,900);
-        setAlwaysOnTop(true);
-        setSize(400,615);
-    }
-    void closeButtonPressed() override
-    {
-        setVisible(false);if(onDismiss)onDismiss();
-    }
-    void openBeside(juce::Component& owner)
-    {
-        if(isVisible()) {toFront(false);return;}
-        auto base=owner.getScreenBounds();
-        auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForRect(base);
-        auto area=display?display->userArea:base;
-        int w=juce::jmin(getWidth(),area.getWidth()),h=juce::jmin(getHeight(),area.getHeight());
-        int x=base.getRight()+w<=area.getRight()?base.getRight():base.getRight()-w-12;
-        int y=base.getY()+76;
-        x=juce::jlimit(area.getX(),area.getRight()-w,x);
-        y=juce::jlimit(area.getY(),area.getBottom()-h,y);
-        setBounds(x,y,w,h);setVisible(true);toFront(false);
-    }
-};
