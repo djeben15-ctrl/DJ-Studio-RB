@@ -50,7 +50,7 @@ public:
             b->setColour(juce::TextButton::textColourOnId,juce::Colours::white);
         }
         import.setButtonText("Importar CSV"); refresh.setButtonText("Actualizar hits");
-        close.setButtonText("Ocultar"); apply.setButtonText("Buscar");
+        close.setButtonText("Cerrar programa"); apply.setButtonText("Buscar");
         loadA.setButtonText("Cargar A"); loadB.setButtonText("Cargar B");
         settings.setButtonText("Ajustes"); exact.setButtonText("Año + Key");
         harmonic.setButtonText("Armónica"); wide.setButtonText("Cercanas");
@@ -139,6 +139,38 @@ public:
         if(deckChoice.getSelectedId()==1) selected=deck;
         if(selected==deck) {startAnalysis(deck);showReference();maybeLookupRelease(deck);}
     }
+    void trackLoadedFromFile(int deck, const juce::File& file, double bpm)
+    {
+        if (deck < 0 || deck > 1 || !file.existsAsFile())
+            return;
+        auto& d = decks[deck];
+        ++d.serial;
+        d.file = file;
+        d.audio.reset();
+        d.rate = 0.0;
+        d.bpm = bpm;
+        d.artist.clear(); d.title = file.getFileNameWithoutExtension();
+        d.year.clear(); d.key.clear(); d.keyOrigin.clear(); d.yearOrigin.clear();
+        d.pending = false; d.analysed = false; d.lookupDone = false;
+        d.manualYear.clear(); d.manualKey.clear();
+        const auto name = file.getFileNameWithoutExtension();
+        const int split = name.indexOf(" - ");
+        if (split > 0)
+        {
+            d.artist = name.substring(0, split).trim();
+            d.title = name.substring(split + 3).trim();
+        }
+        lastActive = deck;
+        if (deckChoice.getSelectedId() == 1)
+            selected = deck;
+        if (selected == deck)
+        {
+            startAnalysis(deck);
+            showReference();
+            maybeLookupRelease(deck);
+        }
+    }
+
     void deckActivated(int deck)
     {
         lastActive=deck;
@@ -211,7 +243,7 @@ private:
     static juce::File cache(const juce::String& name)
     {
         auto dir=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-            .getChildFile("DJStudioRB").getChildFile("SmartMix");
+            .getChildFile("RBSmartMix");
         dir.createDirectory(); return dir.getChildFile(name);
     }
     static std::vector<Hit> readCache(const juce::String& name)
@@ -330,6 +362,123 @@ private:
         }
         return best>=0.5&&best-second>=0.035?js(rbsmart::camelot(root,isMinor)):juce::String{};
     }
+    static juce::String estimateKeyFromFile(const Deck& d)
+    {
+        constexpr int order = 13, n = 1 << order;
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(d.file));
+        if (!reader || reader->sampleRate < 8000.0 || reader->lengthInSamples < n)
+            return {};
+
+        juce::dsp::FFT fft(order);
+        juce::AudioBuffer<float> sample(2, n);
+        std::vector<float> buffer(2 * n), window(n);
+        for (int i = 0; i < n; ++i)
+            window[static_cast<size_t>(i)] = 0.5f - 0.5f * std::cos(
+                juce::MathConstants<float>::twoPi * i / (n - 1));
+
+        std::array<double, 12> chroma{};
+        for (int part = 0; part < 40; ++part)
+        {
+            const auto pos = static_cast<juce::int64>((reader->lengthInSamples - n)
+                * (0.12 + 0.76 * part / 39.0));
+            sample.clear();
+            if (!reader->read(&sample, 0, n, pos, true, true))
+                continue;
+            std::fill(buffer.begin(), buffer.end(), 0.0f);
+            for (int i = 0; i < n; ++i)
+            {
+                float x = sample.getSample(0, i);
+                if (sample.getNumChannels() > 1)
+                    x = 0.5f * (x + sample.getSample(1, i));
+                buffer[static_cast<size_t>(i)] = x * window[static_cast<size_t>(i)];
+            }
+            fft.performFrequencyOnlyForwardTransform(buffer.data(), true);
+            const int first = juce::jmax(2, static_cast<int>(90 * n / reader->sampleRate));
+            const int last = juce::jmin(n / 2 - 2, static_cast<int>(3000 * n / reader->sampleRate));
+            std::array<double, 12> frame{};
+            for (int i = first; i <= last; ++i)
+            {
+                const float v = buffer[static_cast<size_t>(i)];
+                if (v < buffer[static_cast<size_t>(i - 1)]
+                    || v < buffer[static_cast<size_t>(i + 1)] || v < 1.0e-5f)
+                    continue;
+                const double denom = buffer[static_cast<size_t>(i - 1)] - 2.0 * v
+                                   + buffer[static_cast<size_t>(i + 1)];
+                const double offset = std::abs(denom) > 1.0e-12
+                    ? 0.5 * (buffer[static_cast<size_t>(i - 1)]
+                           - buffer[static_cast<size_t>(i + 1)]) / denom : 0.0;
+                const double midi = 69.0 + 12.0 * std::log2(
+                    ((i + juce::jlimit(-0.5, 0.5, offset)) * reader->sampleRate / n) / 440.0);
+                const int note = static_cast<int>(std::round(midi));
+                if (std::abs(midi - note) < 0.42)
+                    frame[static_cast<size_t>((note % 12 + 12) % 12)] += std::sqrt(v);
+            }
+            double total = 0.0;
+            for (double v : frame) total += v;
+            if (total > 0.0)
+                for (int k = 0; k < 12; ++k) chroma[static_cast<size_t>(k)] += frame[static_cast<size_t>(k)] / total;
+        }
+
+        static const double major[] = { 6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88 };
+        static const double minor[] = { 6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17 };
+        double average = 0.0;
+        for (double v : chroma) average += v / 12.0;
+        double best = -2.0, second = -2.0;
+        int root = -1;
+        bool isMinor = false;
+        for (int mode = 0; mode < 2; ++mode)
+            for (int k = 0; k < 12; ++k)
+            {
+                const auto* profile = mode ? minor : major;
+                double mean = 0.0;
+                for (int j = 0; j < 12; ++j) mean += profile[j] / 12.0;
+                double numerator = 0.0, a = 0.0, b = 0.0;
+                for (int j = 0; j < 12; ++j)
+                {
+                    const double x = chroma[static_cast<size_t>((j + k) % 12)] - average;
+                    const double y = profile[j] - mean;
+                    numerator += x * y; a += x * x; b += y * y;
+                }
+                if (a * b <= 1.0e-12) continue;
+                const double score = numerator / std::sqrt(a * b);
+                if (score > best) { second = best; best = score; root = k; isMinor = mode != 0; }
+                else if (score > second) second = score;
+            }
+        return best >= 0.5 && best - second >= 0.035
+            ? js(rbsmart::camelot(root, isMinor)) : juce::String{};
+    }
+
+    static double estimateBpmFromFile(const juce::File& file)
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+        if (!reader || reader->sampleRate <= 0.0 || reader->lengthInSamples < 4096)
+            return 0.0;
+        const int channels = juce::jmin(2, static_cast<int>(reader->numChannels));
+        if (channels <= 0) return 0.0;
+        soundtouch::BPMDetect detector(channels, static_cast<int>(reader->sampleRate));
+        constexpr int chunk = 4096;
+        juce::AudioBuffer<float> block(channels, chunk);
+        std::vector<soundtouch::SAMPLETYPE> interleaved(static_cast<size_t>(chunk) * channels);
+        for (juce::int64 offset = 0; offset < reader->lengthInSamples; offset += chunk)
+        {
+            const int count = static_cast<int>(juce::jmin<juce::int64>(
+                chunk, reader->lengthInSamples - offset));
+            block.clear();
+            if (!reader->read(&block, 0, count, offset, true, true))
+                break;
+            for (int i = 0; i < count; ++i)
+                for (int ch = 0; ch < channels; ++ch)
+                    interleaved[static_cast<size_t>(i) * channels + ch] = block.getSample(ch, i);
+            detector.inputSamples(interleaved.data(), count);
+        }
+        const double bpm = detector.getBpm();
+        return std::isfinite(bpm) && bpm >= 60.0 && bpm <= 200.0 ? bpm : 0.0;
+    }
+
     void startAnalysis(int deck)
     {
         auto& d=decks[deck];
@@ -340,7 +489,8 @@ private:
         analysisPool.addJob(std::function<void()>([safe,copy,deck]() mutable {
             readID3(copy);
             auto k=rbsmart::key(copy.key.toStdString());
-            if(k.empty()) { copy.key=estimateKey(copy); copy.keyOrigin=copy.key.isEmpty()?"":"estimada"; }
+            if(copy.bpm<=0.0) copy.bpm=estimateBpmFromFile(copy.file);
+            if(k.empty()) { copy.key=copy.audio?estimateKey(copy):estimateKeyFromFile(copy); copy.keyOrigin=copy.key.isEmpty()?"":"estimada"; }
             else copy.key=js(k);
             copy.pending=false; copy.analysed=true;
             juce::MessageManager::callAsync([safe,copy,deck]{
