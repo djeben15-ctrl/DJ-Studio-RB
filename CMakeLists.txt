@@ -83,3 +83,30 @@ target_link_libraries(DJStudioRB
         SoundTouch
         "-framework Accelerate"
 )
+
+# RB Smart Mix is a separate desktop application. It shares the recommendation
+# engine with DJ Studio RB but runs in its own process and window.
+juce_add_gui_app(RBSmartMix
+    PRODUCT_NAME "RB Smart Mix"
+    COMPANY_NAME "DJ Studio RB"
+    BUNDLE_ID "com.djstudiorb.smartmix"
+)
+
+target_sources(RBSmartMix
+    PRIVATE
+        Source/LiveAssistMain.cpp
+)
+
+target_compile_definitions(RBSmartMix
+    PRIVATE
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        SOUNDTOUCH_FLOAT_SAMPLES
+)
+
+target_link_libraries(RBSmartMix
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_dsp
+        SoundTouch
+)
