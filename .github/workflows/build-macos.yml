@@ -3,7 +3,7 @@ name: Build DJ Studio RB for macOS High Sierra
 on:
   workflow_dispatch:
   push:
-    branches: [main, smart-mix-beta, smart-mix-live-v2]
+    branches: [main, smart-mix-beta, smart-mix-live-v2, smart-mix-standalone]
     paths:
       - 'CMakeLists.txt'
       - 'Source/**'
@@ -11,6 +11,7 @@ on:
       - 'requirements-stems.txt'
       - 'Instalar STEMS.command'
       - 'README-STEMS-AUTO-INSTALL.md'
+      - 'README-RB-SMART-MIX-STANDALONE.md'
       - '.github/workflows/build-macos.yml'
 
 permissions:
@@ -45,9 +46,12 @@ jobs:
       - name: Package macOS app as ZIP
         run: |
           APP_PATH="build/DJStudioRB_artefacts/Release/DJ Studio RB.app"
+          SMART_MIX_PATH="build/RBSmartMix_artefacts/Release/RB Smart Mix.app"
           test -d "$APP_PATH"
+          test -d "$SMART_MIX_PATH"
           mkdir -p dist/package
           cp -R "$APP_PATH" dist/package/
+          cp -R "$SMART_MIX_PATH" dist/package/
           mkdir -p dist/package/scripts
           cp scripts/stems.py scripts/install_stems_macos.sh dist/package/scripts/
           cp requirements-stems.txt "Instalar STEMS.command" README-STEMS-AUTO-INSTALL.md dist/package/
@@ -55,12 +59,12 @@ jobs:
           chmod +x dist/package/"Instalar STEMS.command" dist/package/scripts/install_stems_macos.sh
           # Include the app and the first-run STEMS installer in one distributable ZIP.
           ditto -c -k --sequesterRsrc --keepParent dist/package \
-            "dist/DJ-Studio-RB-macOS-Intel.zip"
+            "dist/DJ-Studio-RB-and-RB-Smart-Mix-macOS-Intel.zip"
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.ref_name == 'smart-mix-live-v2' && 'DJ-Studio-RB-Live-Assist-V2-macOS-High-Sierra' || 'DJ-Studio-RB-macOS-High-Sierra' }}
-          path: dist/DJ-Studio-RB-macOS-Intel.zip
+          name: ${{ github.ref_name == 'smart-mix-standalone' && 'DJ-Studio-RB-plus-RB-Smart-Mix-macOS-High-Sierra' || 'DJ-Studio-RB-macOS-High-Sierra' }}
+          path: dist/DJ-Studio-RB-and-RB-Smart-Mix-macOS-Intel.zip
           if-no-files-found: error
           retention-days: 14
