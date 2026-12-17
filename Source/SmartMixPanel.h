@@ -142,7 +142,8 @@ public:
         if(deckChoice.getSelectedId()==1) selected=deck;
         if(selected==deck) {startAnalysis(deck);showReference();maybeLookupRelease(deck);}
     }
-    void trackLoadedFromFile(int deck, const juce::File& file, double bpm)
+    void trackLoadedFromFile(int deck, const juce::File& file, double bpm,
+                             const juce::StringPairArray& metadata = juce::StringPairArray())
     {
         if (deck < 0 || deck > 1 || !file.existsAsFile())
             return;
@@ -152,16 +153,20 @@ public:
         d.audio.reset();
         d.rate = 0.0;
         d.bpm = bpm;
-        d.artist.clear(); d.title = file.getFileNameWithoutExtension();
-        d.year.clear(); d.key.clear(); d.keyOrigin.clear(); d.yearOrigin.clear();
+        d.artist = metadata.getValue("artist", {});
+        d.title = metadata.getValue("title", file.getFileNameWithoutExtension());
+        d.year = metadata.getValue("date", metadata.getValue("year", {})).substring(0, 4);
+        d.yearOrigin = d.year.isNotEmpty() ? "etiqueta" : "";
+        d.key = metadata.getValue("initialkey", metadata.getValue("key", {}));
+        d.keyOrigin = d.key.isNotEmpty() ? "etiqueta" : "";
         d.pending = false; d.analysed = false; d.lookupDone = false;
         d.manualYear.clear(); d.manualKey.clear();
         const auto name = file.getFileNameWithoutExtension();
         const int split = name.indexOf(" - ");
         if (split > 0)
         {
-            d.artist = name.substring(0, split).trim();
-            d.title = name.substring(split + 3).trim();
+            if (d.artist.isEmpty()) d.artist = name.substring(0, split).trim();
+            if (d.title == name) d.title = name.substring(split + 3).trim();
         }
         lastActive = deck;
         if (deckChoice.getSelectedId() == 1)
