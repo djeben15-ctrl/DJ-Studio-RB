@@ -1,5 +1,5 @@
 #include <juce_audio_utils/juce_audio_utils.h>
-#include "SmartMixPanel.h"
+#include "LiveAssistProtocol.h"
 #include <SoundTouch.h>
 #include <rubberband/RubberBandStretcher.h>
 #include <memory>
@@ -919,6 +919,7 @@ public:
     DJStudioRB()
     {
         formatManager.registerBasicFormats();
+        liveAssistReceiverReady = liveAssistReceiver.bindToPort(rbliveassist::djStudioPort, "127.0.0.1");
 
         setSize(1280, 820);
         setAudioChannels(0, 4);
@@ -1152,24 +1153,6 @@ public:
         libraryPanel.onClose = [this] { libraryPanel.setVisible(false); };
         addAndMakeVisible(libraryPanel);
         libraryPanel.setVisible(false);
-        smartMixButton.setButtonText("LIVE ASSIST");
-        smartMixButton.onClick = [this]
-        {
-            smartMixAutoShow = true;
-            showSmartMixWindow();
-        };
-        addAndMakeVisible(smartMixButton);
-        smartMixPanel.onClose = [this] { hideSmartMixWindow(); };
-        smartMixPanel.onCount = [this](int count)
-        {
-            smartMixButton.setButtonText(count > 0 ? "LIVE ASSIST (" + juce::String(count) + ")" : "LIVE ASSIST");
-        };
-        smartMixPanel.onLoad = [this](int deck, const juce::File& file)
-        {
-            // Keep the assistant visible while preparing the recommended track.
-            loadTrackFromFile(deck, file);
-        };
-        libraryPanel.onLibraryChanged = [this](const juce::Array<juce::File>& files) { smartMixPanel.setLibrary(files); };
 
         // A 30 Hz UI refresh reduces message-thread load on older Intel Macs.
         // Poll scratch handoff frequently so the deck resumes with minimal latency.
@@ -1178,9 +1161,10 @@ public:
 
     ~DJStudioRB() override
     {
-        smartMixWindow.reset();
         midiInput.reset();
         shutdownAudio();
+        liveAssistReceiver.shutdown();
+        liveAssistSender.shutdown();
         transportA.setSource(nullptr);
         transportB.setSource(nullptr);
     }
@@ -1548,7 +1532,6 @@ public:
         midiDeviceBox.setBounds(margin + 132, 62, 230, 24);
         refreshMidiButton.setBounds(margin + 370, 62, 110, 24);
         libraryPanel.setBounds(getLocalBounds());
-        smartMixButton.setBounds(margin + 10, 22, 180, 34);
 
         // Equal-width decks, mirrored around the centered mixer.
         deckA.setBounds(margin, deckY, deckW, deckH);
@@ -1765,25 +1748,6 @@ private:
     juce::TextButton headphoneCueAButton{ "CUE A" }, headphoneCueBButton{ "CUE B" };
     std::atomic<bool> headphoneCueA{ false }, headphoneCueB{ false };
     MusicLibraryPanel libraryPanel;
-    juce::TextButton smartMixButton;
-    SmartMixPanel smartMixPanel;
-    std::unique_ptr<SmartMixWindow> smartMixWindow;
-    bool smartMixAutoShow = true;
-
-    void showSmartMixWindow()
-    {
-        if (!smartMixWindow)
-        {
-            smartMixWindow = std::make_unique<SmartMixWindow>(smartMixPanel);
-            smartMixWindow->onDismiss = [this] { smartMixAutoShow = false; };
-        }
-        smartMixWindow->openBeside(*this);
-    }
-    void hideSmartMixWindow()
-    {
-        smartMixAutoShow = false;
-        if (smartMixWindow) smartMixWindow->setVisible(false);
-    }
     juce::GroupComponent deckA, deckB;
     juce::TextButton loadA{"CARGAR"};
     juce::TextButton playA{"PLAY"};
@@ -1809,6 +1773,9 @@ private:
     std::atomic<bool> stemEnabledA[4] = { true, true, true, true };
     std::atomic<bool> stemEnabledB[4] = { true, true, true, true };
     juce::File loadedTrackA, loadedTrackB;
+    juce::DatagramSocket liveAssistReceiver, liveAssistSender;
+    bool liveAssistReceiverReady = false;
+    int liveAssistActiveDeck = 0;
     std::shared_ptr<std::atomic<int>> stemsJobA = std::make_shared<std::atomic<int>>(0);
     std::shared_ptr<std::atomic<int>> stemsJobB = std::make_shared<std::atomic<int>>(0);
     double hotCuePositionsA[8] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
@@ -2249,8 +2216,72 @@ private:
                juce::String(total % 60).paddedLeft('0', 2);
     }
 
+    void sendLiveAssistMessage(const juce::var& message)
+    {
+        const auto json = juce::JSON::toString(message);
+        liveAssistSender.write("127.0.0.1", rbliveassist::smartMixPort,
+                               json.toRawUTF8(), json.getNumBytesAsUTF8());
+    }
+
+    void sendLiveAssistTrack(int deck, const juce::File& file, double bpm)
+    {
+        if (!file.existsAsFile()) return;
+        auto message = juce::var(new juce::DynamicObject());
+        auto* object = message.getDynamicObject();
+        object->setProperty("type", "track");
+        object->setProperty("deck", deck);
+        object->setProperty("path", file.getFullPathName());
+        object->setProperty("bpm", bpm);
+        sendLiveAssistMessage(message);
+    }
+
+    void sendLiveAssistActive(int deck)
+    {
+        auto message = juce::var(new juce::DynamicObject());
+        message.getDynamicObject()->setProperty("type", "active");
+        message.getDynamicObject()->setProperty("deck", deck);
+        sendLiveAssistMessage(message);
+    }
+
+    void sendLiveAssistSnapshot()
+    {
+        auto acknowledgement = juce::var(new juce::DynamicObject());
+        acknowledgement.getDynamicObject()->setProperty("type", "helloAck");
+        sendLiveAssistMessage(acknowledgement);
+        if (loadedTrackA.existsAsFile()) sendLiveAssistTrack(0, loadedTrackA, detectedBpmA);
+        if (loadedTrackB.existsAsFile()) sendLiveAssistTrack(1, loadedTrackB, detectedBpmB);
+        sendLiveAssistActive(liveAssistActiveDeck);
+    }
+
+    void pollLiveAssistRequests()
+    {
+        if (!liveAssistReceiverReady) return;
+        for (int attempt = 0; attempt < 32; ++attempt)
+        {
+            char buffer[8192]{};
+            juce::String senderAddress;
+            int senderPort = 0;
+            const int bytes = liveAssistReceiver.read(buffer, static_cast<int>(sizeof(buffer)) - 1,
+                                                       false, senderAddress, senderPort);
+            if (bytes <= 0) break;
+            if (senderAddress != "127.0.0.1") continue;
+            const auto message = juce::JSON::parse(juce::String::fromUTF8(buffer, bytes));
+            const auto type = message.getProperty("type", {}).toString();
+            if (type == "hello")
+                sendLiveAssistSnapshot();
+            else if (type == "load")
+            {
+                const int deck = static_cast<int>(message.getProperty("deck", 0));
+                const juce::File file(message.getProperty("path", {}).toString());
+                if (deck >= 0 && deck <= 1 && file.existsAsFile())
+                    loadTrackFromFile(deck, file);
+            }
+        }
+    }
+
     void timerCallback() override
     {
+        pollLiveAssistRequests();
         activateCompletedStems(0);
         activateCompletedStems(1);
         vuMeterA.setLevel(meterLevelA.load());
@@ -2463,7 +2494,8 @@ private:
         transport.start();
         pitchSource.wakeRenderer();
         playButton.setButtonText("PLAYING");
-        smartMixPanel.deckActivated(deckNumber);
+        liveAssistActiveDeck = deckNumber;
+        sendLiveAssistActive(deckNumber);
         status.setText(deckNumber == 0
             ? "DECK A: orden de reproducción enviada al motor de audio."
             : "DECK B: orden de reproducción enviada al motor de audio.",
@@ -2842,9 +2874,9 @@ private:
         auto jobState = std::make_shared<std::atomic<int>>(stemsReady ? 0 : 1);
         jobSlot = jobState;
         loadedFile = file;
-        smartMixPanel.trackLoaded(deckNumber, file, decodedAudio, sourceSampleRate, detectedBpm, reader->metadataValues);
-        if (smartMixAutoShow && smartMixPanel.isSmartEnabled() && (!smartMixWindow || !smartMixWindow->isVisible()))
-            showSmartMixWindow();
+        liveAssistActiveDeck = deckNumber;
+        sendLiveAssistTrack(deckNumber, file, detectedBpm);
+        sendLiveAssistActive(deckNumber);
         if (stemsReady)
         {
             jobState->store(0);
