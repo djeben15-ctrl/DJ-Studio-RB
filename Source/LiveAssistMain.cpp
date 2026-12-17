@@ -14,6 +14,8 @@ public:
 
         libraryButton.setButtonText("BIBLIOTECA");
         referenceButton.setButtonText("ABRIR REFERENCIA");
+        libraryButton.onClick = [this] { chooseLibrary(); };
+        referenceButton.onClick = [this] { chooseReference(); };
         for (auto* button : { &libraryButton, &referenceButton })
         {
             button->setColour(juce::TextButton::buttonColourId, juce::Colour(39, 48, 64));
