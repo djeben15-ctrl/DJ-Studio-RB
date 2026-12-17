@@ -9,6 +9,8 @@ int main(){
  assert(c.size()==4&&c[0].title=="Title, one");
  assert(recommend(c,2000,"8A",120,false,"","").size()==1);
  assert(recommend(c,2000,"8A",120,true,"","").size()==2);
+ auto near=recommend(c,2000,"8A",120,true,"","",2);
+ assert(near.size()==3 && near.front().year==2000 && near.back().year==1999);
  assert(recommend(c,2000,"8A",120,false,"A","Title, one").empty());
  assert(parseCatalog(serialize(c))[0].path=="/local/a.mp3");
  assert(parseCatalog(serialize(c),true)[0].path.empty());

@@ -154,13 +154,13 @@ inline bool matchesFile(const Hit& h, const std::string& name)
 }
 inline std::vector<Hit> recommend(const std::vector<Hit>& hits, int year, const std::string& tonic,
                                   double bpm, bool harmonics, const std::string& artist,
-                                  const std::string& title)
+                                  const std::string& title, int yearTolerance = 0)
 {
     std::vector<Hit> out;
     if (year<=0 || tonic.empty()) return out;
     for(const auto& h:hits)
     {
-        if(h.year!=year || !(harmonics?compatible(tonic,h.key):tonic==h.key)) continue;
+        if(std::abs(h.year-year)>yearTolerance || !(harmonics?compatible(tonic,h.key):tonic==h.key)) continue;
         if(normal(h.artist)==normal(artist) && normal(h.title)==normal(title)) continue;
         if(std::any_of(out.begin(),out.end(),[&](const Hit& old){
             return normal(old.artist)==normal(h.artist) && normal(old.title)==normal(h.title);})) continue;
@@ -168,6 +168,7 @@ inline std::vector<Hit> recommend(const std::vector<Hit>& hits, int year, const 
     }
     auto diff=[bpm](const Hit& h){return bpm>0 && h.bpm>0?std::abs(h.bpm-bpm):999.0;};
     std::stable_sort(out.begin(),out.end(),[&](const Hit& a,const Hit& b){
+        if(std::abs(a.year-year)!=std::abs(b.year-year)) return std::abs(a.year-year)<std::abs(b.year-year);
         if((a.key==tonic)!=(b.key==tonic)) return a.key==tonic;
         if(a.rank!=b.rank) return a.rank<b.rank;
         return diff(a)<diff(b);

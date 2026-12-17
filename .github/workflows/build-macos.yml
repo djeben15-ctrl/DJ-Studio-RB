@@ -3,7 +3,7 @@ name: Build DJ Studio RB for macOS High Sierra
 on:
   workflow_dispatch:
   push:
-    branches: [main, smart-mix-beta]
+    branches: [main, smart-mix-beta, smart-mix-live-v2]
     paths:
       - 'CMakeLists.txt'
       - 'Source/**'
@@ -60,7 +60,7 @@ jobs:
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: DJ-Studio-RB-macOS-High-Sierra
+          name: ${{ github.ref_name == 'smart-mix-live-v2' && 'DJ-Studio-RB-Live-Assist-V2-macOS-High-Sierra' || 'DJ-Studio-RB-macOS-High-Sierra' }}
           path: dist/DJ-Studio-RB-macOS-Intel.zip
           if-no-files-found: error
           retention-days: 14

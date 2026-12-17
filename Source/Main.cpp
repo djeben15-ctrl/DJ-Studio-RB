@@ -1140,7 +1140,6 @@ public:
         libraryButton.setButtonText("BIBLIOTECA");
         libraryButton.onClick = [this]
         {
-            smartMixPanel.setVisible(false);
             libraryPanel.setVisible(true);
             libraryPanel.toFront(true);
         };
@@ -1153,27 +1152,24 @@ public:
         libraryPanel.onClose = [this] { libraryPanel.setVisible(false); };
         addAndMakeVisible(libraryPanel);
         libraryPanel.setVisible(false);
-        smartMixButton.setButtonText("SMART MIX");
+        smartMixButton.setButtonText("LIVE ASSIST");
         smartMixButton.onClick = [this]
         {
-            libraryPanel.setVisible(false);
-            smartMixPanel.setVisible(true);
-            smartMixPanel.toFront(true);
+            smartMixAutoShow = true;
+            showSmartMixWindow();
         };
         addAndMakeVisible(smartMixButton);
-        smartMixPanel.onClose = [this] { smartMixPanel.setVisible(false); };
+        smartMixPanel.onClose = [this] { hideSmartMixWindow(); };
         smartMixPanel.onCount = [this](int count)
         {
-            smartMixButton.setButtonText(count > 0 ? "SMART MIX (" + juce::String(count) + ")" : "SMART MIX");
+            smartMixButton.setButtonText(count > 0 ? "LIVE ASSIST (" + juce::String(count) + ")" : "LIVE ASSIST");
         };
         smartMixPanel.onLoad = [this](int deck, const juce::File& file)
         {
-            smartMixPanel.setVisible(false);
+            // Keep the assistant visible while preparing the recommended track.
             loadTrackFromFile(deck, file);
         };
         libraryPanel.onLibraryChanged = [this](const juce::Array<juce::File>& files) { smartMixPanel.setLibrary(files); };
-        addAndMakeVisible(smartMixPanel);
-        smartMixPanel.setVisible(false);
 
         // A 30 Hz UI refresh reduces message-thread load on older Intel Macs.
         // Poll scratch handoff frequently so the deck resumes with minimal latency.
@@ -1182,6 +1178,7 @@ public:
 
     ~DJStudioRB() override
     {
+        smartMixWindow.reset();
         midiInput.reset();
         shutdownAudio();
         transportA.setSource(nullptr);
@@ -1551,7 +1548,6 @@ public:
         midiDeviceBox.setBounds(margin + 132, 62, 230, 24);
         refreshMidiButton.setBounds(margin + 370, 62, 110, 24);
         libraryPanel.setBounds(getLocalBounds());
-        smartMixPanel.setBounds(getLocalBounds());
         smartMixButton.setBounds(margin + 10, 22, 180, 34);
 
         // Equal-width decks, mirrored around the centered mixer.
@@ -1771,6 +1767,23 @@ private:
     MusicLibraryPanel libraryPanel;
     juce::TextButton smartMixButton;
     SmartMixPanel smartMixPanel;
+    std::unique_ptr<SmartMixWindow> smartMixWindow;
+    bool smartMixAutoShow = true;
+
+    void showSmartMixWindow()
+    {
+        if (!smartMixWindow)
+        {
+            smartMixWindow = std::make_unique<SmartMixWindow>(smartMixPanel);
+            smartMixWindow->onDismiss = [this] { smartMixAutoShow = false; };
+        }
+        smartMixWindow->openBeside(*this);
+    }
+    void hideSmartMixWindow()
+    {
+        smartMixAutoShow = false;
+        if (smartMixWindow) smartMixWindow->setVisible(false);
+    }
     juce::GroupComponent deckA, deckB;
     juce::TextButton loadA{"CARGAR"};
     juce::TextButton playA{"PLAY"};
@@ -2450,6 +2463,7 @@ private:
         transport.start();
         pitchSource.wakeRenderer();
         playButton.setButtonText("PLAYING");
+        smartMixPanel.deckActivated(deckNumber);
         status.setText(deckNumber == 0
             ? "DECK A: orden de reproducción enviada al motor de audio."
             : "DECK B: orden de reproducción enviada al motor de audio.",
@@ -2829,6 +2843,8 @@ private:
         jobSlot = jobState;
         loadedFile = file;
         smartMixPanel.trackLoaded(deckNumber, file, decodedAudio, sourceSampleRate, detectedBpm, reader->metadataValues);
+        if (smartMixAutoShow && smartMixPanel.isSmartEnabled() && (!smartMixWindow || !smartMixWindow->isVisible()))
+            showSmartMixWindow();
         if (stemsReady)
         {
             jobState->store(0);
