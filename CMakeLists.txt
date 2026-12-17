@@ -1,11 +1,13 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(DJStudioRB VERSION 0.1.0 LANGUAGES C CXX)
+project(DJStudioRB VERSION 0.1.0 LANGUAGES C CXX OBJCXX)
 
 option(RB_SMART_MIX_ONLY "Build only the independent assistant" OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_OBJCXX_STANDARD 17)
+set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
 
 set(JUCE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -97,6 +99,7 @@ juce_add_gui_app(RBSmartMix
 target_sources(RBSmartMix
     PRIVATE
         Source/LiveAssistMain.cpp
+        Source/LegacyDeckReader.mm
 )
 
 target_compile_definitions(RBSmartMix
@@ -111,4 +114,6 @@ target_link_libraries(RBSmartMix
         juce::juce_audio_utils
         juce::juce_dsp
         SoundTouch
+        "-framework ApplicationServices"
+        "-framework AppKit"
 )

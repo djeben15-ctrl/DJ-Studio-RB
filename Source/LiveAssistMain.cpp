@@ -1,5 +1,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <array>
+#include <map>
+#include "LegacyDeckReader.h"
 #include "SmartMixPanel.h"
 #include "LiveAssistProtocol.h"
 
@@ -14,15 +16,22 @@ public:
         for (juce::Component* c : {static_cast<juce::Component*>(&panel),
              static_cast<juce::Component*>(&libraryButton), static_cast<juce::Component*>(&referenceButton),
              static_cast<juce::Component*>(&modeChoice), static_cast<juce::Component*>(&pin),
+             static_cast<juce::Component*>(&permissionButton),
              static_cast<juce::Component*>(&connection), static_cast<juce::Component*>(&dropHint)})
             addAndMakeVisible(c);
 
-        modeChoice.addItem("Automático", 1);
+        modeChoice.addItem("Automatico", 1);
         modeChoice.addItem("Universal", 2);
         modeChoice.setSelectedId(1, juce::dontSendNotification);
         modeChoice.onChange = [this] { modeChanged(); };
         libraryButton.setButtonText("BIBLIOTECA");
         referenceButton.setButtonText("ABRIR REFERENCIA");
+        permissionButton.setButtonText("Permiso");
+        permissionButton.setTooltip("Autorizar lectura del mezclador mediante Accesibilidad de macOS");
+        permissionButton.onClick = [this] {
+            rblegacy::requestPermission();
+            connection.setText("Autoriza Smart Mix en Accesibilidad", juce::dontSendNotification);
+        };
         libraryButton.onClick = [this] { chooseLibrary(); };
         referenceButton.onClick = [this] { chooseReference(); };
         pin.setButtonText("Fijar");
@@ -30,14 +39,14 @@ public:
         pin.onClick = [this] {
             if (auto* top = getTopLevelComponent()) top->setAlwaysOnTop(pin.getToggleState());
         };
-        for (auto* button : { &libraryButton, &referenceButton })
+        for (auto* button : { &libraryButton, &referenceButton, &permissionButton })
         {
             button->setColour(juce::TextButton::buttonColourId, juce::Colour(39, 48, 64));
             button->setColour(juce::TextButton::textColourOffId, juce::Colour(224, 234, 242));
         }
         connection.setFont(juce::Font(12.0f));
         connection.setColour(juce::Label::textColourId, juce::Colour(155, 190, 205));
-        dropHint.setText("Suelta una canción aquí · arrastra una sugerencia al plato",
+        dropHint.setText("Suelta una cancion aqui | arrastra una sugerencia al plato",
                          juce::dontSendNotification);
         dropHint.setColour(juce::Label::textColourId, juce::Colour(116, 215, 230));
         dropHint.setFont(juce::Font(12.0f));
@@ -79,6 +88,7 @@ public:
         stopTimer();
         receiver.shutdown();
         scanPool.removeAllJobs(true, 3000);
+        legacyPool.removeAllJobs(true, 3000);
     }
 
     void paint(juce::Graphics& g) override
@@ -97,6 +107,8 @@ public:
         state.removeFromLeft(5);
         connection.setBounds(state);
         auto toolbar = area.removeFromTop(40).reduced(8, 4);
+        permissionButton.setBounds(toolbar.removeFromRight(78));
+        toolbar.removeFromRight(6);
         libraryButton.setBounds(toolbar.removeFromLeft(toolbar.getWidth()/2-4));
         toolbar.removeFromLeft(8);
         referenceButton.setBounds(toolbar);
@@ -137,12 +149,17 @@ public:
 
 private:
     SmartMixPanel panel;
-    juce::TextButton libraryButton, referenceButton;
+    juce::TextButton libraryButton, referenceButton, permissionButton;
     juce::ComboBox modeChoice;
     juce::ToggleButton pin;
     juce::Label connection, dropHint;
     juce::DatagramSocket receiver, sender;
-    juce::ThreadPool scanPool{ 1 };
+    juce::ThreadPool scanPool{ 1 }, legacyPool{ 1 };
+    std::map<juce::String, juce::File> legacyFiles;
+    std::array<juce::String,2> legacyLastNames;
+    std::array<bool,2> legacyPlaying{};
+    bool legacyPending=false;
+    int legacyTicks=0, legacyActive=-1;
     std::unique_ptr<juce::FileChooser> chooser;
     bool receiverReady = false, connected = false, dropHover = false;
     int helloTicks = 0, lastActiveDeck = -1;
@@ -161,15 +178,16 @@ private:
     {
         connected = false; helloTicks = 0; lastActiveDeck = -1;
         lastTrackSignature = {};
+        legacyLastNames = {}; legacyPlaying = {}; legacyActive = -1; legacyTicks = 40;
         panel.setDirectLoadAvailable(false);
         if (isAutomatic())
         {
-            connection.setText(receiverReady ? "Buscando DJ Studio RB…" : "Puerto ocupado · usa Universal",
+            connection.setText(receiverReady ? "Buscando DJ Studio RB..." : "Puerto ocupado | usa Universal",
                                juce::dontSendNotification);
             sendHello();
         }
         else
-            connection.setText("Universal · referencia manual", juce::dontSendNotification);
+            connection.setText("Universal | referencia manual", juce::dontSendNotification);
     }
 
     void useManualReference(const juce::File& file)
@@ -181,7 +199,7 @@ private:
             modeChanged();
         }
         panel.setManualReference(file);
-        connection.setText("Universal · referencia local", juce::dontSendNotification);
+        connection.setText("Universal | referencia local", juce::dontSendNotification);
     }
 
     void sendMessage(const juce::var& message)
@@ -207,6 +225,7 @@ private:
         if (!connected)
         {
             connected = true; helloTicks = 0;
+            legacyLastNames={}; legacyActive=-1;
             panel.setDirectLoadAvailable(true);
             connection.setText("Conectado a DJ Studio RB", juce::dontSendNotification);
         }
@@ -220,17 +239,101 @@ private:
         {
             connected = false; lastTrackSignature = {}; lastActiveDeck = -1;
             panel.setDirectLoadAvailable(false);
-            connection.setText("Sin conexión · arrastra una pista", juce::dontSendNotification);
+            connection.setText("Sin conexion | arrastra una pista", juce::dontSendNotification);
+        }
+        if (!connected && ++legacyTicks >= 50)
+        {
+            legacyTicks=0;
+            queryLegacy();
         }
         if (++helloTicks >= (connected ? 50 : 20))
         {
             helloTicks = 0;
             sendHello();
-            if (!connected && receiverReady)
-                connection.setText("Sin conexión · usa Universal", juce::dontSendNotification);
+            
         }
     }
 
+    void queryLegacy()
+    {
+        if (legacyPending || connected || !isAutomatic()) return;
+        if (!rblegacy::permissionGranted())
+        {
+            connection.setText("Sin puente | pulsa Permiso", juce::dontSendNotification);
+            return;
+        }
+        legacyPending=true;
+        juce::Component::SafePointer<LiveAssistRoot> safe(this);
+        legacyPool.addJob(std::function<void()>([safe] {
+            const auto result=rblegacy::readDJStudio();
+            juce::MessageManager::callAsync([safe,result] {
+                if (auto* self=safe.getComponent())
+                {
+                    self->legacyPending=false;
+                    if (self->isAutomatic() && !self->connected) self->applyLegacy(result);
+                }
+            });
+        }));
+    }
+    void applyLegacy(const rblegacy::Snapshot& snapshot)
+    {
+        if (!snapshot.running)
+        {
+            connection.setText("Abre DJ Studio RB", juce::dontSendNotification);
+            legacyLastNames={}; legacyPlaying={}; legacyActive=-1; return;
+        }
+        if (!snapshot.readable)
+        {
+            connection.setText("No se pudo leer los platos", juce::dontSendNotification);
+            return;
+        }
+        if (legacyFiles.empty())
+        {
+            connection.setText("Pantalla | elige BIBLIOTECA", juce::dontSendNotification);
+            return;
+        }
+        int changed=-1, newPlaying=-1;
+        std::array<bool,2> found{};
+        for (int d=0;d<2;++d)
+        {
+            auto& view=snapshot.decks[d];
+            if (view.playing && !legacyPlaying[d]) newPlaying=d;
+            legacyPlaying[d]=view.playing;
+            const auto name=view.filename.toLowerCase();
+            const auto it=legacyFiles.find(name);
+            found[d]=it!=legacyFiles.end() && it->second.existsAsFile();
+            if (!found[d])
+            {
+                if (legacyLastNames[d].isNotEmpty()) panel.clearLegacyDeck(d);
+                legacyLastNames[d].clear();
+                continue;
+            }
+            if (legacyLastNames[d]!=name)
+            {
+                legacyLastNames[d]=name;
+                panel.trackLoadedFromFile(d,it->second,0.0);
+                changed=d;
+            }
+        }
+        int active=legacyActive;
+        if (legacyPlaying[0] != legacyPlaying[1]) active=legacyPlaying[0]?0:1;
+        else if (newPlaying>=0) active=newPlaying;
+        else if (active<0 || !found[active] || (!legacyPlaying[0] && !legacyPlaying[1]))
+            active=changed>=0?changed:(found[0]?0:(found[1]?1:-1));
+        if (active>=0 && found[active])
+        {
+            // A new track in the other deck must not steal the playing reference.
+            if (changed>=0 || legacyActive!=active) panel.deckActivated(active);
+            legacyActive=active;
+            connection.setText("Pantalla | DECK "+juce::String(active==0?"A":"B")
+                +(legacyPlaying[active]?" PLAYING":" cargado"), juce::dontSendNotification);
+        }
+        else
+        {
+            legacyActive=-1;
+            connection.setText("Pista no localizada | revisa biblioteca", juce::dontSendNotification);
+        }
+    }
     void pollMessages()
     {
         if (!receiverReady) return;
@@ -266,7 +369,7 @@ private:
                     metadata.set("date", message.getProperty("date", {}).toString());
                     metadata.set("initialkey", message.getProperty("initialkey", {}).toString());
                     panel.trackLoadedFromFile(deck, file, bpm, metadata);
-                    connection.setText("Conectado · DECK " + juce::String(deck == 0 ? "A" : "B"),
+                    connection.setText("Conectado | DECK " + juce::String(deck == 0 ? "A" : "B"),
                                        juce::dontSendNotification);
                 }
             }
@@ -286,7 +389,7 @@ private:
     void chooseLibrary()
     {
         chooser = std::make_unique<juce::FileChooser>(
-            "Selecciona la carpeta de música",
+            "Selecciona la carpeta de musica",
             juce::File::getSpecialLocation(juce::File::userMusicDirectory));
         juce::Component::SafePointer<LiveAssistRoot> safe(this);
         chooser->launchAsync(juce::FileBrowserComponent::openMode |
@@ -300,7 +403,7 @@ private:
 
     void scanLibrary(const juce::File& folder)
     {
-        connection.setText("Indexando biblioteca…", juce::dontSendNotification);
+        connection.setText("Indexando biblioteca...", juce::dontSendNotification);
         juce::Component::SafePointer<LiveAssistRoot> safe(this);
         scanPool.addJob(std::function<void()>([safe, folder] {
             juce::Array<juce::File> allFiles, audioFiles;
@@ -311,7 +414,16 @@ private:
                 if (auto* self = safe.getComponent())
                 {
                     self->panel.setLibrary(audioFiles);
-                    self->connection.setText("Biblioteca lista · "
+                    self->legacyFiles.clear();
+                    for (const auto& f:audioFiles)
+                    {
+                        const auto name=f.getFileName().toLowerCase();
+                        auto inserted=self->legacyFiles.emplace(name,f);
+                        if (!inserted.second && inserted.first->second!=f)
+                            inserted.first->second=juce::File{}; // Ambiguous same filename: do not guess.
+                    }
+                    self->legacyLastNames={}; self->legacyTicks=50;
+                    self->connection.setText("Biblioteca lista | "
                         + juce::String(audioFiles.size()) + " canciones", juce::dontSendNotification);
                 }
             });
@@ -321,7 +433,7 @@ private:
     void chooseReference()
     {
         chooser = std::make_unique<juce::FileChooser>(
-            "Selecciona una canción de referencia",
+            "Selecciona una cancion de referencia",
             juce::File::getSpecialLocation(juce::File::userMusicDirectory),
             "*.mp3;*.wav;*.aif;*.aiff;*.flac;*.ogg;*.m4a");
         juce::Component::SafePointer<LiveAssistRoot> safe(this);
@@ -337,7 +449,7 @@ class LiveAssistApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "RB Smart Mix Universal"; }
-    const juce::String getApplicationVersion() override { return "1.0.0"; }
+    const juce::String getApplicationVersion() override { return "1.1.0"; }
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
 

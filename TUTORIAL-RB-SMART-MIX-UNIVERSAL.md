@@ -1,4 +1,4 @@
-# RB Smart Mix Universal V1.0
+# RB Smart Mix Universal V1.1
 Aplicación independiente para Mac Intel, objetivo macOS 10.13 High Sierra. No reemplaza ni instala DJ Studio RB. Cierra cualquier instancia anterior de RB Smart Mix antes de usar esta edición.
 
 ## Instalación
@@ -10,10 +10,10 @@ Aplicación independiente para Mac Intel, objetivo macOS 10.13 High Sierra. No r
 1. Selecciona Universal. Arrastra una canción desde Finder al asistente, o usa ABRIR REFERENCIA para escoger el archivo que estás mezclando.
 2. Obtén las coincidencias. Arrastra la fila de una sugerencia marcada EN BIBLIOTECA hacia el plato libre en DJ Studio RB. Si tu versión admite archivos arrastrados desde otras aplicaciones, la cargará. Como alternativa, selecciona Ver en Finder y carga el archivo desde allí o con el botón CARGAR de tu mezclador.
 3. Para analizar una sugerencia como referencia nueva, selecciónala y pulsa Usar como referencia. No carga el audio en la mezcladora ni cambia automáticamente la canción que está sonando.
-4. Cuando cambie la canción de referencia, repite el paso 1. En ediciones antiguas sin puente, el asistente no puede conocer automáticamente qué pista está en el plato.
+4. Cuando cambie la canción de referencia, repite el paso 1. Si la lectura accesible no está disponible, las ediciones antiguas sin puente requieren esta referencia manual.
 
 ## Modo Automático (versiones con puente local)
-Selecciona Automático, espera Conectado a DJ Studio RB, carga una pista en el plato y elige AUTO, A o B según el deck que quieras seguir. Selecciona una sugerencia local y pulsa Cargar A/B. La conexión es local (127.0.0.1), no necesita Internet. Si el mezclador no ofrece el puente, aparece Sin conexión; utiliza Universal. Soltar una referencia manual cambia a Universal para que los mensajes automáticos no sobrescriban la referencia.
+Selecciona Automático, espera Conectado a DJ Studio RB, carga una pista en el plato y elige AUTO, A o B según el deck que quieras seguir. Selecciona una sugerencia local y pulsa Cargar A/B. La conexión es local (127.0.0.1), no necesita Internet. Si el mezclador no ofrece el puente, el asistente intenta leer los nombres de las pistas y los botones PLAYING usando Accesibilidad. Para activar esa lectura, pulsa Permiso y en Preferencias del Sistema > Seguridad y privacidad > Privacidad > Accesibilidad autoriza RB Smart Mix Universal; reinicia el asistente si macOS lo requiere. Selecciona BIBLIOTECA con las canciones que usas. La lectura usa exclusivamente los controles accesibles de DJ Studio RB, nunca el audio. Si la versión no expone esos controles o hay nombres de archivos duplicados, utiliza Universal. Cuando ambos platos estén sonando, elige A o B si prefieres una referencia concreta. Soltar una referencia manual cambia a Universal para que los mensajes automáticos no sobrescriban la referencia.
 
 ## Catálogo y filtros
 - Activo: habilita las recomendaciones.

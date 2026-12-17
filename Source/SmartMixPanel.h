@@ -43,7 +43,7 @@ public:
         }
         enable.setButtonText("Activo"); enable.setToggleState(true,juce::dontSendNotification);
         online.setButtonText("Internet"); online.setToggleState(false,juce::dontSendNotification);
-        releaseOnly.setButtonText("Solo año de estreno"); releaseOnly.setToggleState(false,juce::dontSendNotification);
+        releaseOnly.setButtonText("Solo anio de estreno"); releaseOnly.setToggleState(false,juce::dontSendNotification);
         for(auto* b:{&import,&refresh,&close,&apply,&loadA,&loadB,&settings,&exact,&wide,&harmonic})
         {
             addAndMakeVisible(b);
@@ -55,13 +55,13 @@ public:
         import.setButtonText("Importar CSV"); refresh.setButtonText("Actualizar hits");
         close.setButtonText("Cerrar"); apply.setButtonText("Buscar");
         loadA.setButtonText("Cargar A"); loadB.setButtonText("Cargar B");
-        settings.setButtonText("Ajustes"); exact.setButtonText("Año + Key");
-        harmonic.setButtonText("Armónica"); wide.setButtonText("Cercanas");
+        settings.setButtonText("Ajustes"); exact.setButtonText("Anio + Key");
+        harmonic.setButtonText("Armonica"); wide.setButtonText("Cercanas");
         for(auto* b:{&exact,&harmonic,&wide}) {b->setClickingTogglesState(true);b->setRadioGroupId(971);}
         exact.setToggleState(true,juce::dontSendNotification);
-        wide.setTooltip("Amplía a dos años antes o después y usa tonalidades compatibles.");
-        harmonic.setTooltip("Mismo año, tonalidades Camelot compatibles.");
-        exact.setTooltip("Mismo año y exactamente la misma tonalidad.");
+        wide.setTooltip("Amplia a dos anios antes o despues y usa tonalidades compatibles.");
+        harmonic.setTooltip("Mismo anio, tonalidades Camelot compatibles.");
+        exact.setTooltip("Mismo anio y exactamente la misma tonalidad.");
         addAndMakeVisible(deckChoice); deckChoice.addItem("AUTO",1); deckChoice.addItem("A",2); deckChoice.addItem("B",3);
         deckChoice.setSelectedId(1,juce::dontSendNotification);
         for(auto* e:{&year,&tonic})
@@ -70,7 +70,7 @@ public:
             e->setColour(juce::TextEditor::backgroundColourId,juce::Colour(20,27,38));
             e->setColour(juce::TextEditor::textColourId,juce::Colours::white);
         }
-        year.setTextToShowWhenEmpty("Año",juce::Colours::grey); year.setInputRestrictions(4,"0123456789");
+        year.setTextToShowWhenEmpty("Anio",juce::Colours::grey); year.setInputRestrictions(4,"0123456789");
         tonic.setTextToShowWhenEmpty("Key (8A / Am)",juce::Colours::grey); tonic.setInputRestrictions(20);
         addAndMakeVisible(reference); addAndMakeVisible(status); addAndMakeVisible(trackName);
         trackName.setFont(juce::Font(16.0f,juce::Font::bold));
@@ -93,7 +93,7 @@ public:
             else
             {
                 ++downloadGeneration;netToken->store(downloadGeneration);busy=false;
-                status.setText("Offline • catálogo guardado",juce::dontSendNotification);
+                status.setText("Offline | catalogo guardado",juce::dontSendNotification);
             }
             syncButtons(); repaint();
         };
@@ -193,12 +193,20 @@ public:
     {
         trackLoadedFromFile(selected, file, 0.0);
     }
+    void clearLegacyDeck(int deck)
+    {
+        if (deck<0 || deck>1) return;
+        const int serial=decks[deck].serial+1;
+        decks[deck]=Deck{};
+        decks[deck].serial=serial;
+        if (selected==deck) showReference();
+    }
     void setDirectLoadAvailable(bool connected)
     {
         loadA.setButtonText(connected ? "Cargar A" : "Ver en Finder");
         loadB.setButtonText(connected ? "Cargar B" : "Usar como referencia");
-        loadA.setTooltip(connected ? "Envía al deck A" : "Muestra la pista para arrastrarla al DJ");
-        loadB.setTooltip(connected ? "Envía al deck B" : "Analiza la sugerencia como nueva referencia");
+        loadA.setTooltip(connected ? "Envia al deck A" : "Muestra la pista para arrastrarla al DJ");
+        loadB.setTooltip(connected ? "Envia al deck B" : "Analiza la sugerencia como nueva referencia");
     }
     void setLibrary(const juce::Array<juce::File>& files)
     {
@@ -697,24 +705,24 @@ private:
     {
         auto& d=decks[selected]; applyCachedRelease(d);
         auto y=d.year,k=d.key;
-        juce::String yearSource=y.isNotEmpty()?d.yearOrigin:"año ?";
+        juce::String yearSource=y.isNotEmpty()?d.yearOrigin:"anio ?";
         auto keySource=d.keyOrigin;
         if(auto* h=identify(d))
         {
-            if(y.getIntValue()<1900) {y=juce::String(h->year);yearSource=h->yearKind=="chart"?"año #1":"año catálogo";}
-            if(rbsmart::key(k.toStdString()).empty()&&!h->key.empty()) {k=js(h->key);keySource="catálogo";}
+            if(y.getIntValue()<1900) {y=juce::String(h->year);yearSource=h->yearKind=="chart"?"anio #1":"anio catalogo";}
+            if(rbsmart::key(k.toStdString()).empty()&&!h->key.empty()) {k=js(h->key);keySource="catalogo";}
         }
         if(d.manualYear.isNotEmpty()) {y=d.manualYear;yearSource="manual";}
         if(d.manualKey.isNotEmpty()) {k=d.manualKey;keySource="manual";}
         auto code=js(rbsmart::key(k.toStdString()));
         year.setText(y,false);tonic.setText(code,false);
-        juce::String name=d.title.isNotEmpty()?d.title:(d.file.existsAsFile()?d.file.getFileNameWithoutExtension():"Carga una canción");
-        if(d.artist.isNotEmpty()) name=d.artist+" · "+name;
+        juce::String name=d.title.isNotEmpty()?d.title:(d.file.existsAsFile()?d.file.getFileNameWithoutExtension():"Carga una cancion");
+        if(d.artist.isNotEmpty()) name=d.artist+" | "+name;
         trackName.setText(name,juce::dontSendNotification);
-        reference.setText(juce::String(selected==0?"A":"B")+" · "+(y.isNotEmpty()?y+" "+yearSource:"Año ?")
-            +" · "+(code.isNotEmpty()?code:"Key ?")+" · "+
-            (d.bpm>0?juce::String(d.bpm,0)+" BPM":"BPM ?")+(d.pending?" · analizando":""),juce::dontSendNotification);
-        reference.setTooltip("Año: "+yearSource+" | Key: "+keySource);
+        reference.setText(juce::String(selected==0?"A":"B")+" | "+(y.isNotEmpty()?y+" "+yearSource:"Anio ?")
+            +" | "+(code.isNotEmpty()?code:"Key ?")+" | "+
+            (d.bpm>0?juce::String(d.bpm,0)+" BPM":"BPM ?")+(d.pending?" | analizando":""),juce::dontSendNotification);
+        reference.setTooltip("Anio: "+yearSource+" | Key: "+keySource);
         search();
     }
     juce::File resolve(const Hit& h) const
@@ -747,9 +755,9 @@ private:
             for(const auto& h:results)resolvedFiles.push_back(resolve(h));
             if(all.empty()) status.setText(releaseOnly.getToggleState()?"Importa CSV de estrenos en Ajustes.":"Activa Internet para obtener los hits.",juce::dontSendNotification);
             else if(year.getText().getIntValue()<1900||rbsmart::key(tonic.getText().toStdString()).empty())
-                status.setText(d.pending?"Analizando la canción...":"Completa año / Key en Ajustes.",juce::dontSendNotification);
+                status.setText(d.pending?"Analizando la cancion...":"Completa anio / Key en Ajustes.",juce::dontSendNotification);
             else if(results.empty()) status.setText("Sin coincidencias. Prueba Cercanas.",juce::dontSendNotification);
-            else status.setText(juce::String(static_cast<int>(results.size()))+" sugerencias · "+(online.getToggleState()?"Online":"Offline"),juce::dontSendNotification);
+            else status.setText(juce::String(static_cast<int>(results.size()))+" sugerencias | "+(online.getToggleState()?"Online":"Offline"),juce::dontSendNotification);
         }
         else status.setText("Asistente desactivado.",juce::dontSendNotification);
         list.updateContent();list.deselectAllRows();
@@ -778,12 +786,12 @@ private:
         g.drawText(js(hit.title),13,3,w-115,21,juce::Justification::centredLeft,true);
         g.setColour(juce::Colour(172,188,205));g.setFont(juce::Font(11.5f));
         g.drawText(js(hit.artist),13,23,w-115,15,juce::Justification::centredLeft,true);
-        g.drawText(juce::String(hit.year)+(hit.yearKind=="chart"?" · #1 lista":" · estreno")+" · #"+juce::String(hit.rank),
+        g.drawText(juce::String(hit.year)+(hit.yearKind=="chart"?" | #1 lista":" | estreno")+" | #"+juce::String(hit.rank),
                    13,37,w-115,14,juce::Justification::centredLeft,true);
         g.setColour(juce::Colour(114,213,232));g.setFont(juce::Font(14.0f,juce::Font::bold));
-        g.drawText(js(hit.key)+" · "+(hit.bpm>0?juce::String(hit.bpm,0):"?"),w-100,4,92,22,juce::Justification::centredRight,true);
+        g.drawText(js(hit.key)+" | "+(hit.bpm>0?juce::String(hit.bpm,0):"?"),w-100,4,92,22,juce::Justification::centredRight,true);
         g.setColour(local?juce::Colour(114,213,232):juce::Colour(157,171,188));g.setFont(juce::Font(11.0f));
-        g.drawText(local?"EN BIBLIOTECA":"CATÁLOGO",w-100,29,92,18,juce::Justification::centredRight,true);
+        g.drawText(local?"EN BIBLIOTECA":"CATALOGO",w-100,29,92,18,juce::Justification::centredRight,true);
     }
     void loadSelected(int deck)
     {
