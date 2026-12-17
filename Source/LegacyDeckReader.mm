@@ -36,13 +36,13 @@ bool point(AXUIElementRef element, CGPoint& p)
 {
     Value v(element, kAXPositionAttribute);
     return v.value && CFGetTypeID(v.value) == AXValueGetTypeID()
-        && AXValueGetValue(static_cast<AXValueRef>(const_cast<void*>(v.value)), kAXValueCGPointType, &p);
+        && AXValueGetValue(static_cast<AXValueRef>(const_cast<void*>(v.value)), static_cast<AXValueType>(kAXValueCGPointType), &p);
 }
 bool size(AXUIElementRef element, CGSize& s)
 {
     Value v(element, kAXSizeAttribute);
     return v.value && CFGetTypeID(v.value) == AXValueGetTypeID()
-        && AXValueGetValue(static_cast<AXValueRef>(const_cast<void*>(v.value)), kAXValueCGSizeType, &s);
+        && AXValueGetValue(static_cast<AXValueRef>(const_cast<void*>(v.value)), static_cast<AXValueType>(kAXValueCGSizeType), &s);
 }
 bool musicName(const juce::String& s)
 {
