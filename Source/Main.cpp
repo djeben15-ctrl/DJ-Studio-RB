@@ -2223,7 +2223,8 @@ private:
                                json.toRawUTF8(), json.getNumBytesAsUTF8());
     }
 
-    void sendLiveAssistTrack(int deck, const juce::File& file, double bpm)
+    void sendLiveAssistTrack(int deck, const juce::File& file, double bpm,
+                             const juce::StringPairArray& metadata = juce::StringPairArray())
     {
         if (!file.existsAsFile()) return;
         auto message = juce::var(new juce::DynamicObject());
@@ -2232,6 +2233,10 @@ private:
         object->setProperty("deck", deck);
         object->setProperty("path", file.getFullPathName());
         object->setProperty("bpm", bpm);
+        object->setProperty("artist", metadata.getValue("artist", {}));
+        object->setProperty("title", metadata.getValue("title", {}));
+        object->setProperty("date", metadata.getValue("date", metadata.getValue("year", {})));
+        object->setProperty("initialkey", metadata.getValue("initialkey", metadata.getValue("key", {})));
         sendLiveAssistMessage(message);
     }
 
@@ -2875,7 +2880,7 @@ private:
         jobSlot = jobState;
         loadedFile = file;
         liveAssistActiveDeck = deckNumber;
-        sendLiveAssistTrack(deckNumber, file, detectedBpm);
+        sendLiveAssistTrack(deckNumber, file, detectedBpm, reader->metadataValues);
         sendLiveAssistActive(deckNumber);
         if (stemsReady)
         {
