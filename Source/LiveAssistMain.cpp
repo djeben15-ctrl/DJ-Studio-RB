@@ -146,7 +146,12 @@ private:
                 if (file.existsAsFile())
                 {
                     connected = true;
-                    panel.trackLoadedFromFile(deck, file, bpm);
+                    juce::StringPairArray metadata;
+                    metadata.set("artist", message.getProperty("artist", {}).toString());
+                    metadata.set("title", message.getProperty("title", {}).toString());
+                    metadata.set("date", message.getProperty("date", {}).toString());
+                    metadata.set("initialkey", message.getProperty("initialkey", {}).toString());
+                    panel.trackLoadedFromFile(deck, file, bpm, metadata);
                     connection.setText("Conectado · DECK " + juce::String(deck == 0 ? "A" : "B"),
                                        juce::dontSendNotification);
                 }
