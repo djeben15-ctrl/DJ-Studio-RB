@@ -55,6 +55,7 @@ jobs:
           mkdir -p dist/package/scripts
           cp scripts/stems.py scripts/install_stems_macos.sh dist/package/scripts/
           cp requirements-stems.txt "Instalar STEMS.command" README-STEMS-AUTO-INSTALL.md dist/package/
+          cp README-RB-SMART-MIX-STANDALONE.md dist/package/
           if test -f README-SMART-MIX.md; then cp README-SMART-MIX.md dist/package/; fi
           chmod +x dist/package/"Instalar STEMS.command" dist/package/scripts/install_stems_macos.sh
           # Include the app and the first-run STEMS installer in one distributable ZIP.
