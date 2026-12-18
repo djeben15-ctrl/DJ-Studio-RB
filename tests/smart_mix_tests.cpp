@@ -24,6 +24,18 @@ int main(int argc,char** argv){
  assert(recommend(library,2000,"8A",120,true,"","",0).empty());
  assert(recommend(library,0,"8A",120,true,"","",-1).size()==1);
  assert(parseCatalog(serialize(library))[0].revision=="123:45");
+ auto spotify=parseRanking("rank,uri,artist_names,track_name,streams\n1,spotify:track:1,Act,Track A,555\n2,spotify:track:2,\"Artist, Two\",Track B,444\n","Spotify","PE","regional-pe-weekly-2026-11-20.csv");
+ assert(spotify.size()==2&&spotify[0].source=="Spotify"&&spotify[0].rank==1&&spotify[0].year==2026&&spotify[0].yearKind=="chart"&&spotify[0].key.empty());
+ auto shazam=parseRanking("Rank,Title,Artist\n3,Song,Artist One\n","Shazam","Global","chart.csv");
+ assert(shazam.size()==1&&shazam[0].year==0&&shazam[0].period.empty()&&shazam[0].key.empty());
+ assert(parseCatalog(serialize(shazam)).size()==1&&parseCatalog(serialize(shazam))[0].source=="Shazam");
+ auto oldSpotify=parseRanking("Position,Track Name,Artist,Streams,URL\n42,Test Song,Artist One,100,https://example.org\n","Spotify","Global","chart.csv");
+ assert(oldSpotify.size()==1&&oldSpotify[0].rank==42&&oldSpotify[0].year==0);
+ Hit metadata;metadata.artist="Artist One";metadata.title="Song";metadata.key="8A";metadata.bpm=120;metadata.year=2023;metadata.yearKind="library";metadata.path="/music/song.mp3";
+ enrichRanking(shazam[0],metadata);assert(shazam[0].key=="8A"&&shazam[0].year==2023&&shazam[0].yearKind=="library"&&shazam[0].rank==3);
+ assert(recommend(shazam,2023,"8A",120,false,"","").size()==1);
+ assert(recommend(spotify,2026,"8A",120,true,"","").empty());
+ assert(chartPeriod("regional-pe-2025-01-01.csv")=="2025-01-01");
  if(argc>1){
      std::ifstream f(argv[1]);std::ostringstream stream;stream<<f.rdbuf();
      auto bundled=parseCatalog(stream.str(),true);

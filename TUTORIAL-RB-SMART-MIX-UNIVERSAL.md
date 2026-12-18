@@ -1,4 +1,4 @@
-# RB Smart Mix Universal V1.2
+# RB Smart Mix Universal V1.3
 Aplicación independiente para Mac Intel, objetivo macOS 10.13 High Sierra. No reemplaza ni instala DJ Studio RB. Cierra cualquier instancia anterior de RB Smart Mix antes de usar esta edición.
 
 ## Instalación
@@ -36,3 +36,15 @@ Se incluye un catálogo offline de 1177 registros de éxitos #1 de la lista Bill
 Si no aparece ninguna sugerencia, prueba Cercanas o Solo Key. Solo Key elimina expresamente la condición del año, conserva la compatibilidad tonal y ordena por tonalidad exacta, ranking y cercanía de BPM. Si la tonalidad no se conoce, corrígela en Ajustes. Solo año de estreno excluye los registros de listas y los archivos locales no verificados.
 
 Al elegir BIBLIOTECA se indexan las etiquetas de tus canciones sin analizar las ondas de todos los archivos. Las pistas locales con información suficiente se muestran como LOCAL (sin ranking): no se afirma que hayan sido éxitos. Si faltan claves, entra en Ajustes > Analizar Keys de biblioteca, idealmente con el mezclador detenido; la estimación usa un hilo de trabajo y guarda los resultados por archivo y fecha de modificación. No se inventa año cuando no existe información; usa Solo Key para sugerencias sin año. El análisis tonal de audio es estimativo. Comprueba la compatibilidad a oído. 
+
+## V1.3: Rankings de Spotify y Shazam
+1. Pulsa Rankings y abre la fuente/region deseada (Peru o Global). El navegador puede requerir iniciar sesion en Spotify.
+2. Desde el sitio oficial, descarga la lista en CSV. No se descargan audios.
+3. En Smart Mix, pulsa Rankings > Importar CSV > la fuente y region correctas. Se conserva la lista localmente en rankings.csv. Si el periodo ISO YYYY-MM-DD aparece en el nombre del archivo o en una columna de fecha del ranking, queda registrado; si no, no se inventa una fecha. Para evitar mezclar paises en un archivo, importa cada lista por separado.
+4. El filtro de fuente permite Todas, Billboard, Spotify, Shazam y Biblioteca local. Seleccionar Ver Top muestra los puestos sin filtros musicales. Desactivalo para buscar por anio y Key.
+5. Las listas CSV normalmente no contienen Key ni BPM. Smart Mix intenta completar estos datos con coincidencias exactas de artista y titulo en la biblioteca local y los catalogos existentes. Si no se conocen, el Top muestra Key ? y esas pistas no entran en las recomendaciones armonicas. Analiza Keys de biblioteca si quieres buscar mezclas con canciones locales sin etiquetas. Las canciones solo se cargan si el archivo de audio existe en tu biblioteca.
+6. El ano de una lista no demuestra el ano de estreno. Solo anio de estreno filtra por datos de lanzamiento. Si el ranking tiene ano de lista, se muestra como lista, no como estreno. Se conservan historiales por fuente, mercado y fecha; importar el mismo periodo lo reemplaza. Si el CSV no indica fecha, nuevas importaciones de la misma fuente y mercado sin fecha reemplazan las anteriores.
+
+Las plataformas tienen controles de acceso propios. No se integran APIs privadas, claves ni captchas; se importa el CSV de forma manual. Los rankings se pueden utilizar sin Internet una vez guardados. No se afirma que un archivo local sin ranking sea un exito de la lista.
+
+Fuentes oficiales: https://charts.spotify.com/ ; https://www.shazam.com/charts/top-200/peru ; https://www.shazam.com/charts/top-200/world .

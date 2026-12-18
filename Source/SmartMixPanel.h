@@ -47,7 +47,7 @@ public:
         enable.setButtonText("Activo"); enable.setToggleState(true,juce::dontSendNotification);
         online.setButtonText("Internet"); online.setToggleState(false,juce::dontSendNotification);
         releaseOnly.setButtonText("Solo anio de estreno"); releaseOnly.setToggleState(false,juce::dontSendNotification);
-        for(auto* b:{&import,&refresh,&close,&apply,&loadA,&loadB,&settings,&exact,&wide,&harmonic,&keyOnly,&analyzeLibrary})
+        for(auto* b:{&import,&refresh,&close,&apply,&loadA,&loadB,&settings,&exact,&wide,&harmonic,&keyOnly,&analyzeLibrary,&rankingsButton})
         {
             addAndMakeVisible(b);
             b->setColour(juce::TextButton::buttonColourId,juce::Colour(39,48,64));
@@ -61,12 +61,18 @@ public:
         settings.setButtonText("Ajustes"); exact.setButtonText("Anio + Key");
         harmonic.setButtonText("Armonica"); wide.setButtonText("Cercanas");
         keyOnly.setButtonText("Solo Key"); keyOnly.setTooltip("Ignora el anio; tonalidades compatibles y BPM para ordenar.");
+        rankingsButton.setButtonText("Rankings"); rankingsButton.setTooltip("Abre las listas oficiales o importa CSV de Spotify y Shazam.");
         analyzeLibrary.setButtonText("Analizar Keys de biblioteca"); analyzeLibrary.setTooltip("Estima Key de archivos sin etiqueta; usalo antes de mezclar.");
         for(auto* b:{&exact,&harmonic,&wide,&keyOnly}) {b->setClickingTogglesState(true);b->setRadioGroupId(971);}
         exact.setToggleState(true,juce::dontSendNotification);
         wide.setTooltip("Amplia a dos anios antes o despues y usa tonalidades compatibles.");
         harmonic.setTooltip("Mismo anio, tonalidades Camelot compatibles.");
         exact.setTooltip("Mismo anio y exactamente la misma tonalidad.");
+        addAndMakeVisible(sourceFilter); sourceFilter.addItem("Todas las fuentes",1); sourceFilter.addItem("Billboard",2); sourceFilter.addItem("Spotify",3); sourceFilter.addItem("Shazam",4); sourceFilter.addItem("Biblioteca local",5); sourceFilter.setSelectedId(1,juce::dontSendNotification);
+        sourceFilter.onChange=[this]{search();};
+        addAndMakeVisible(browseTop); browseTop.setButtonText("Ver Top"); browseTop.setTooltip("Muestra rankings sin filtro de anio ni tonalidad; no son recomendaciones armonicas.");
+        browseTop.setColour(juce::ToggleButton::textColourId,juce::Colour(205,218,230));browseTop.onClick=[this]{search();};
+        rankingsButton.onClick=[this]{showRankingsMenu();};
         addAndMakeVisible(deckChoice); deckChoice.addItem("AUTO",1); deckChoice.addItem("A",2); deckChoice.addItem("B",3);
         deckChoice.setSelectedId(1,juce::dontSendNotification);
         for(auto* e:{&year,&tonic})
@@ -115,9 +121,11 @@ public:
         settings.onClick=[this]{settingsOpen=!settingsOpen; resized();};
         apply.onClick=[this]{applyManual();}; year.onReturnKey=[this]{applyManual();}; tonic.onReturnKey=[this]{applyManual();};
         loadA.onClick=[this]{loadSelected(0);}; loadB.onClick=[this]{loadSelected(1);};
-        localHits=readCache("local.csv"); onlineHits=readCache("chart-cache.csv");
+        localHits=readCache("local.csv"); onlineHits=readCache("chart-cache.csv"); rankingHits=readCache("rankings.csv");
+        for(auto& h:onlineHits) if(h.source.empty())h.source="Billboard";
 #ifdef RB_SMART_MIX_BUNDLED
         bundledHits=rbsmart::parseCatalog(std::string(RBHitsData::billboard_hits_csv, static_cast<size_t>(RBHitsData::billboard_hits_csvSize)),true);
+        for(auto& h:bundledHits)h.source="Billboard";
 #endif
         loadReleaseCache(); syncButtons(); showReference();
     }
@@ -246,7 +254,10 @@ public:
         exact.setBounds(modes.removeFromLeft(w));modes.removeFromLeft(5);
         harmonic.setBounds(modes.removeFromLeft(w));modes.removeFromLeft(5);
         wide.setBounds(modes.removeFromLeft(w));modes.removeFromLeft(5);keyOnly.setBounds(modes);
-        a.removeFromTop(7); auto controls=a.removeFromTop(29);
+        a.removeFromTop(7); auto sources=a.removeFromTop(29);
+        browseTop.setBounds(sources.removeFromRight(90)); sources.removeFromRight(4);
+        rankingsButton.setBounds(sources.removeFromRight(100)); sources.removeFromRight(5);sourceFilter.setBounds(sources);
+        a.removeFromTop(5); auto controls=a.removeFromTop(29);
         settings.setBounds(controls.removeFromRight(88));close.setBounds(controls.removeFromRight(78));
         enable.setBounds(controls);
         // Manual correction and catalog management are tucked away until requested.
@@ -268,14 +279,14 @@ public:
     }
 private:
     juce::Label heading, reference, status, trackName;
-    juce::ToggleButton enable,online,releaseOnly;
-    juce::TextButton import,refresh,close,apply,loadA,loadB,settings,exact,harmonic,wide,keyOnly,analyzeLibrary;
-    juce::ComboBox deckChoice;
+    juce::ToggleButton enable,online,releaseOnly,browseTop;
+    juce::TextButton import,refresh,close,apply,loadA,loadB,settings,exact,harmonic,wide,keyOnly,analyzeLibrary,rankingsButton;
+    juce::ComboBox deckChoice,sourceFilter;
     juce::TextEditor year,tonic;
     juce::ListBox list;
     juce::ThreadPool analysisPool{1},networkPool{1},libraryPool{1};
     std::unique_ptr<juce::FileChooser> chooser;
-    std::vector<Hit> localHits,onlineHits,bundledHits,libraryTracks,results;
+    std::vector<Hit> localHits,onlineHits,bundledHits,libraryTracks,rankingHits,results;
     juce::Array<juce::File> libraryFiles;
     int libraryGeneration=0;
     bool libraryScanning=false;
@@ -771,6 +782,92 @@ private:
             });
         }));
     }
+    void showRankingsMenu()
+    {
+        juce::PopupMenu menu;
+        menu.addSectionHeader("Abrir listas oficiales (Internet)");
+        menu.addItem(1,"Spotify Peru"); menu.addItem(2,"Spotify Global");
+        menu.addItem(3,"Shazam Peru"); menu.addItem(4,"Shazam Global");
+        menu.addSeparator();menu.addSectionHeader("Importar CSV descargado");
+        menu.addItem(11,"Spotify Peru..."); menu.addItem(12,"Spotify Global...");
+        menu.addItem(13,"Shazam Peru..."); menu.addItem(14,"Shazam Global...");
+        juce::Component::SafePointer<SmartMixPanel> safe(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&rankingsButton),[safe](int id){
+            if(auto* self=safe.getComponent())
+            {
+                if(id>=1&&id<=4)
+                {
+                    const char* urls[]={
+                        "https://charts.spotify.com/charts/view/regional-pe-weekly/latest",
+                        "https://charts.spotify.com/charts/view/regional-global-weekly/latest",
+                        "https://www.shazam.com/charts/top-200/peru",
+                        "https://www.shazam.com/charts/top-200/world"
+                    };
+                    if(!juce::URL(urls[id-1]).launchInDefaultBrowser())
+                        self->status.setText("No se pudo abrir la web. Abrela en tu navegador.",juce::dontSendNotification);
+                }
+                else if(id>=11&&id<=14)
+                    self->importRanking(id<=12?"Spotify":"Shazam",(id==11||id==13)?"PE":"Global");
+            }
+        });
+    }
+    void importRanking(const std::string& source,const std::string& market)
+    {
+        chooser=std::make_unique<juce::FileChooser>("Selecciona CSV de "+js(source)+" "+js(market),juce::File{},"*.csv");
+        juce::Component::SafePointer<SmartMixPanel> safe(this);
+        chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
+            [safe,source,market](const juce::FileChooser& fc){
+                auto file=fc.getResult();
+                if(auto* self=safe.getComponent())
+                {
+                    if(!file.existsAsFile())return;
+                    if(file.getSize()>limitBytes){self->status.setText("CSV mayor de 8 MB.",juce::dontSendNotification);return;}
+                    auto newHits=rbsmart::parseRanking(file.loadFileAsString().toStdString(),source,market,file.getFileName().toStdString());
+                    if(newHits.empty()){self->status.setText("No se encontraron columnas de puesto, artista y cancion.",juce::dontSendNotification);return;}
+                    // Same source/market/period is replaced; separate weeks remain available offline.
+                    auto all=self->rankingHits;
+                    all.erase(std::remove_if(all.begin(),all.end(),[&](const Hit& old){
+                        return old.source==source&&old.market==market&&std::any_of(newHits.begin(),newHits.end(),[&](const Hit& h){return old.period==h.period;});
+                    }),all.end());
+                    all.insert(all.end(),newHits.begin(),newHits.end());
+                    auto serialized=rbsmart::serialize(all);
+                    if(serialized.size()>limitBytes){self->status.setText("Limite de catalogo: no se reemplazo la lista.",juce::dontSendNotification);return;}
+                    const bool saved=cache("rankings.csv").replaceWithText(js(serialized));
+                    self->rankingHits=std::move(all);
+                    self->sourceFilter.setSelectedId(source=="Spotify"?3:4,juce::dontSendNotification);
+                    self->browseTop.setToggleState(true,juce::dontSendNotification);
+                    self->search();
+                    if(!saved)self->status.setText("Ranking importado, no se pudo guardar para Offline.",juce::dontSendNotification);
+                }
+            });
+    }
+    std::vector<Hit> enrichedRankings() const
+    {
+        auto keyFor=[](const Hit& h){return rbsmart::normal(h.artist)+"|"+rbsmart::normal(h.title);};
+        std::unordered_map<std::string,const Hit*> local, catalog;
+        for(const auto& h:libraryTracks)local.emplace(keyFor(h),&h);
+        for(auto* entries:{&localHits,&onlineHits,&bundledHits})
+            for(const auto& h:*entries)catalog.emplace(keyFor(h),&h);
+        auto out=rankingHits;
+        for(auto& h:out)
+        {
+            auto id=keyFor(h);
+            if(auto it=local.find(id);it!=local.end())rbsmart::enrichRanking(h,*it->second);
+            if(auto it=catalog.find(id);it!=catalog.end())rbsmart::enrichRanking(h,*it->second);
+        }
+        return out;
+    }
+    bool matchesSource(const Hit& h) const
+    {
+        switch(sourceFilter.getSelectedId())
+        {
+            case 2:return h.source=="Billboard";
+            case 3:return h.source=="Spotify";
+            case 4:return h.source=="Shazam";
+            case 5:return h.yearKind=="library"&&h.source.empty();
+            default:return true;
+        }
+    }
     void chooseCatalog()
     {
         chooser=std::make_unique<juce::FileChooser>("Selecciona catalogo de exitos CSV",juce::File{},"*.csv");
@@ -857,9 +954,26 @@ private:
         results.clear();resolvedFiles.clear();
         if(enable.getToggleState())
         {
-            auto all=localHits;all.insert(all.end(),onlineHits.begin(),onlineHits.end());
+            auto all=enrichedRankings();all.insert(all.end(),localHits.begin(),localHits.end());all.insert(all.end(),onlineHits.begin(),onlineHits.end());
             all.insert(all.end(),bundledHits.begin(),bundledHits.end());
             all.insert(all.end(),libraryTracks.begin(),libraryTracks.end());
+            all.erase(std::remove_if(all.begin(),all.end(),[this](const Hit& h){return !matchesSource(h);}),all.end());
+            if(browseTop.getToggleState())
+            {
+                all.erase(std::remove_if(all.begin(),all.end(),[](const Hit& h){return h.source.empty()||h.rank<=0;}),all.end());
+                std::stable_sort(all.begin(),all.end(),[](const Hit& a,const Hit& b){
+                    if(a.source!=b.source)return a.source<b.source;
+                    if(a.market!=b.market)return a.market<b.market;
+                    if(a.period!=b.period)return a.period>b.period;
+                    if(a.source=="Billboard"&&a.year!=b.year)return a.year>b.year;
+                    return a.rank<b.rank;
+                });
+                if(all.size()>600)all.resize(600);
+                results=std::move(all);
+                for(const auto& h:results)resolvedFiles.push_back(resolve(h));
+                status.setText(results.empty()?"Importa un ranking CSV en Rankings.":juce::String(static_cast<int>(results.size()))+" puestos | Sin filtro de anio/Key",juce::dontSendNotification);
+                list.updateContent();list.deselectAllRows();if(onCount)onCount(static_cast<int>(results.size()));return;
+            }
             if(releaseOnly.getToggleState()) all.erase(std::remove_if(all.begin(),all.end(),[](const Hit& h){return h.yearKind!="release";}),all.end());
             auto& d=decks[selected];
             const auto currentPath=d.file.getFullPathName().toStdString();
@@ -869,12 +983,12 @@ private:
             results=rbsmart::recommend(all,year.getText().getIntValue(),rbsmart::key(tonic.getText().toStdString()),
                 d.bpm,harmonic.getToggleState()||wide.getToggleState()||keyOnly.getToggleState(),artist,title,keyOnly.getToggleState()?-1:(wide.getToggleState()?2:0));
             for(const auto& h:results)resolvedFiles.push_back(resolve(h));
-            if(all.empty()) status.setText(releaseOnly.getToggleState()?"Importa CSV de estrenos en Ajustes.":"Activa Internet para obtener los hits.",juce::dontSendNotification);
+            if(all.empty()) status.setText(releaseOnly.getToggleState()?"Importa CSV de estrenos en Ajustes.":"Sin datos de esta fuente. Importa un ranking o selecciona Todas.",juce::dontSendNotification);
             else if(rbsmart::key(tonic.getText().toStdString()).empty())
                 status.setText(d.pending?"Analizando la cancion...":"Completa Key en Ajustes.",juce::dontSendNotification);
             else if(!keyOnly.getToggleState()&&year.getText().getIntValue()<1900)
                 status.setText("Falta anio: usa Solo Key o corrige en Ajustes.",juce::dontSendNotification);
-            else if(results.empty()) status.setText(libraryScanning?"Indexando biblioteca...":"Sin coincidencias. Prueba Cercanas o Solo Key.",juce::dontSendNotification);
+            else if(results.empty()) status.setText(libraryScanning?"Indexando biblioteca...":((sourceFilter.getSelectedId()==3||sourceFilter.getSelectedId()==4)?"Sin coincidencias con Key. Pulsa Ver Top o analiza biblioteca.":"Sin coincidencias. Prueba Cercanas o Solo Key."),juce::dontSendNotification);
             else status.setText(juce::String(static_cast<int>(results.size()))+" sugerencias | "+(keyOnly.getToggleState()?"Sin filtro de anio":(online.getToggleState()?"Online":"Offline")),juce::dontSendNotification);
         }
         else status.setText("Asistente desactivado.",juce::dontSendNotification);
@@ -904,10 +1018,18 @@ private:
         g.drawText(js(hit.title),13,3,w-115,21,juce::Justification::centredLeft,true);
         g.setColour(juce::Colour(172,188,205));g.setFont(juce::Font(11.5f));
         g.drawText(js(hit.artist),13,23,w-115,15,juce::Justification::centredLeft,true);
-        g.drawText((hit.year>0?juce::String(hit.year):juce::String("Anio ?"))+(hit.yearKind=="library"?" | LOCAL (sin ranking)":(hit.yearKind=="chart"?" | #1 lista":" | estreno | #"+juce::String(hit.rank))),
+        juce::String detail;
+        if(!hit.source.empty())
+        {
+            detail=js(hit.source)+(hit.market.empty()?juce::String{}:" "+js(hit.market))+" #"+juce::String(hit.rank);
+            if(hit.year>0)detail+=" | "+juce::String(hit.year)+(hit.yearKind=="release"?" estreno":(hit.yearKind=="library"?" etiqueta":" lista"));
+            if(!hit.period.empty())detail+=" | "+js(hit.period);
+        }
+        else detail=(hit.year>0?juce::String(hit.year):juce::String("Anio ?"))+(hit.yearKind=="library"?" | LOCAL (sin ranking)":(hit.yearKind=="chart"?" | Lista #"+juce::String(hit.rank):" | estreno | #"+juce::String(hit.rank)));
+        g.drawText(detail,
                    13,37,w-115,14,juce::Justification::centredLeft,true);
         g.setColour(juce::Colour(114,213,232));g.setFont(juce::Font(14.0f,juce::Font::bold));
-        g.drawText(js(hit.key)+" | "+(hit.bpm>0?juce::String(hit.bpm,0):"?"),w-100,4,92,22,juce::Justification::centredRight,true);
+        g.drawText((hit.key.empty()?juce::String("Key ?"):js(hit.key))+" | "+(hit.bpm>0?juce::String(hit.bpm,0):"?"),w-100,4,92,22,juce::Justification::centredRight,true);
         g.setColour(local?juce::Colour(114,213,232):juce::Colour(157,171,188));g.setFont(juce::Font(11.0f));
         g.drawText(local?"EN BIBLIOTECA":"CATALOGO",w-100,29,92,18,juce::Justification::centredRight,true);
     }

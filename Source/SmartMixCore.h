@@ -5,12 +5,13 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+#include <initializer_list>
 
 namespace rbsmart
 {
 struct Hit
 {
-    std::string artist, title, key, genre, path, yearKind, revision;
+    std::string artist, title, key, genre, path, yearKind, revision, source, market, period;
     int year = 0, rank = 0;
     double bpm = 0;
 };
@@ -115,6 +116,7 @@ inline std::vector<Hit> parseCatalog(const std::string& text, bool remote = fals
     auto year = index(chart ? "date" : "year"), k = index(chart ? "simplified_key" : "key");
     auto bpm = index("bpm"), rank = index("rank"), genre = index(chart ? "cdr_genre" : "genre");
     auto path = index("path"), kind = index("year_kind"), revision = index("revision");
+    auto source = index("chart_source"), market=index("chart_market"), period=index("chart_period");
     if (artist < 0 || title < 0 || year < 0 || k < 0 || (!chart && rank < 0)) return {};
     std::vector<Hit> out;
     for (size_t i=1; i<rows.size(); ++i)
@@ -129,7 +131,8 @@ inline std::vector<Hit> parseCatalog(const std::string& text, bool remote = fals
         h.path=remote?std::string{}:get(path);
         h.yearKind=chart?"chart":(get(kind)=="chart"?"chart":((!remote&&get(kind)=="library")?"library":"release"));
         h.revision=remote?std::string{}:get(revision);
-        if (((h.year>=1900 && h.year<=2100)||(h.yearKind=="library"&&h.year==0)) && h.rank>0 && !h.artist.empty() && !h.title.empty())
+        h.source=chart?"Billboard":get(source); h.market=get(market);h.period=get(period);
+        if (((h.year>=1900 && h.year<=2100)||((h.yearKind=="library"||h.source=="Spotify"||h.source=="Shazam")&&h.year==0)) && h.rank>0 && !h.artist.empty() && !h.title.empty())
             out.push_back(std::move(h));
     }
     return out;
@@ -142,11 +145,93 @@ inline std::string quote(const std::string& s)
 }
 inline std::string serialize(const std::vector<Hit>& hits)
 {
-    std::string s="artist,title,year,key,bpm,rank,genre,path,year_kind,revision\n";
+    std::string s="artist,title,year,key,bpm,rank,genre,path,year_kind,revision,chart_source,chart_market,chart_period\n";
     for(const auto& h:hits)
         s+=quote(h.artist)+","+quote(h.title)+","+std::to_string(h.year)+","+quote(h.key)+","+
-          std::to_string(h.bpm)+","+std::to_string(h.rank)+","+quote(h.genre)+","+quote(h.path)+","+quote(h.yearKind)+","+quote(h.revision)+"\n";
+          std::to_string(h.bpm)+","+std::to_string(h.rank)+","+quote(h.genre)+","+quote(h.path)+","+quote(h.yearKind)+","+quote(h.revision)+","+quote(h.source)+","+quote(h.market)+","+quote(h.period)+"\n";
     return s;
+}
+// Chart period is separate from release date. Read an ISO date only; never guess
+// the chart year from file creation time or the current date.
+inline std::string chartPeriod(const std::string& s)
+{
+    for(size_t i=0;i+10<=s.size();++i)
+    {
+        auto v=s.substr(i,10);
+        if(v[4]!='-'||v[7]!='-')continue;
+        bool digits=true;
+        for(size_t j=0;j<10;++j)if(j!=4&&j!=7&&!std::isdigit(static_cast<unsigned char>(v[j])))digits=false;
+        if(!digits)continue;
+        const int y=std::atoi(v.c_str()),m=std::atoi(v.c_str()+5),d=std::atoi(v.c_str()+8);
+        if(y>=1900&&y<=2100&&m>=1&&m<=12&&d>=1&&d<=31)return v;
+    }
+    return {};
+}
+inline int knownYear(const std::string& value)
+{
+    const auto s=trim(value);
+    if(s.size()==4&&std::all_of(s.begin(),s.end(),[](unsigned char x){return std::isdigit(x)!=0;}))
+    {int y=std::atoi(s.c_str());return y>=1900&&y<=2100?y:0;}
+    auto period=chartPeriod(s);return period.empty()?0:std::atoi(period.c_str());
+}
+inline std::vector<Hit> parseRanking(const std::string& content,const std::string& source,
+                                     const std::string& market,const std::string& filename)
+{
+    if(source!="Spotify"&&source!="Shazam")return {};
+    auto data=csv(content);
+    if(data.empty())return {};
+    int rank=-1,artist=-1,title=-1,keyCol=-1,bpm=-1,date=-1,release=-1;size_t first=0;
+    for(;first<data.size()&&first<8;++first)
+    {
+        auto h=data[first];
+        if(!h.empty()&&h[0].compare(0,3,"\xef\xbb\xbf")==0)h[0].erase(0,3);
+        for(auto& name:h)name=normal(name);
+        auto find=[&](std::initializer_list<const char*> names){
+            for(auto name:names){auto it=std::find(h.begin(),h.end(),name);if(it!=h.end())return static_cast<int>(it-h.begin());}
+            return -1;
+        };
+        rank=find({"rank","position","ranking","chartposition","posicion"});
+        artist=find({"artistnames","artistname","artist","artists","artista","interprete"});
+        title=find({"trackname","songname","title","tracktitle","track","song","titulo","cancion"});
+        keyCol=find({"key","tonality","camelot","musicalkey"});
+        bpm=find({"bpm","tempo"});
+        date=find({"chartdate","chartperiod","date","chartyear","yearofchart"});
+        release=find({"releaseyear","releasedate","originalreleasedate","yearofrelease"});
+        if(rank>=0&&artist>=0&&title>=0)break;
+    }
+    if(first>=data.size()||first>=8||rank<0||artist<0||title<0)return {};
+    std::vector<Hit> out;
+    const auto fileDate=chartPeriod(filename);
+    for(size_t i=first+1;i<data.size();++i)
+    {
+        const auto& row=data[i];
+        auto get=[&](int j){return j>=0&&static_cast<size_t>(j)<row.size()?trim(row[j]):std::string{};};
+        auto rankText=get(rank);
+        if(rankText.empty()||rankText.size()>5||!std::all_of(rankText.begin(),rankText.end(),[](unsigned char ch){return std::isdigit(ch)!=0;}))continue;
+        Hit h;h.rank=std::atoi(rankText.c_str());h.artist=get(artist);h.title=get(title);
+        if(h.rank<=0||h.artist.empty()||h.title.empty())continue;
+        h.source=source;h.market=market;
+        auto dateText=get(date);h.period=chartPeriod(dateText);
+        if(h.period.empty())h.period=fileDate;
+        auto y=knownYear(get(release));h.yearKind=y>0?"release":"chart";
+        h.year=y>0?y:knownYear(dateText);
+        if(h.year==0&&!h.period.empty())h.year=knownYear(h.period);
+        h.key=key(get(keyCol));h.bpm=std::atof(get(bpm).c_str());
+        if(h.bpm<40||h.bpm>300)h.bpm=0;
+        out.push_back(std::move(h));
+    }
+    return out;
+}
+// Copy only missing musical facts from an exact artist/title match. No guessing;
+// a chart date never becomes the release date just because the song is old.
+inline void enrichRanking(Hit& ranking,const Hit& known)
+{
+    if(normal(ranking.artist)!=normal(known.artist)||normal(ranking.title)!=normal(known.title))return;
+    if(ranking.key.empty())ranking.key=known.key;
+    if(ranking.bpm<=0)ranking.bpm=known.bpm;
+    if(ranking.path.empty()&&!known.path.empty())ranking.path=known.path;
+    if(known.year>0&&(ranking.year<=0||(known.yearKind=="release"&&ranking.yearKind!="release")))
+    {ranking.year=known.year;ranking.yearKind=known.yearKind;}
 }
 inline bool matchesFile(const Hit& h, const std::string& name)
 {
