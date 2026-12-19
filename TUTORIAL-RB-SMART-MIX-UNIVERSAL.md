@@ -1,4 +1,4 @@
-# RB Smart Mix Universal V1.4 FAST
+# RB Smart Mix Universal V1.5 — YEAR FIX
 Aplicación independiente para Mac Intel, objetivo macOS 10.13 High Sierra. No reemplaza ni instala DJ Studio RB. Cierra cualquier instancia anterior de RB Smart Mix antes de usar esta edición.
 
 ## Instalación
@@ -20,7 +20,7 @@ Selecciona Automático, espera Conectado a DJ Studio RB, carga una pista en el p
 - Internet: desactivado inicialmente. Actívalo para descargar el catálogo de éxitos Billboard #1 y consultar datos disponibles. Si lo desactivas, usa el catálogo guardado. Solo se realiza consulta de metadatos; no descarga canciones.
 - Año + Key: año y tonalidad exactos. Armónica: año y claves compatibles. Cercanas: +/- 2 años y claves compatibles.
 - Ajustes: permite corregir año y tonalidad, importar CSV y actualizar hits.
-- Solo año de estreno: exige registros que correspondan al lanzamiento. El año de la lista Billboard no equivale necesariamente al estreno; para buscar estrenos exactos importa un CSV.
+- Año + Key y Armónica siempre usan el año de estreno informado, nunca un año de ranking. No hay sugerencias provisionales de otro año.
 
 Ejemplo de encabezado CSV:
 artist,title,year,key,bpm,rank,genre,path,year_kind
@@ -33,7 +33,7 @@ El modelo musical y los archivos se analizan en segundo plano. No se instala STE
 ## V1.2: recomendaciones desde la primera apertura
 Se incluye un catálogo offline de 1177 registros de éxitos #1 de la lista Billboard Hot 100, de 1958 al 11/01/2025. El año de la lista no es necesariamente el de estreno. No contiene canciones ni letras, solamente metadatos. La casilla Internet permite actualizar y consultar datos adicionales; no es necesaria para usar el catálogo incluido.
 
-Si no aparece ninguna sugerencia, prueba Cercanas o Solo Key. Solo Key elimina expresamente la condición del año, conserva la compatibilidad tonal y ordena por tonalidad exacta, ranking y cercanía de BPM. Si la tonalidad no se conoce, corrígela en Ajustes. Solo año de estreno excluye los registros de listas y los archivos locales no verificados.
+Si no aparece ninguna sugerencia, prueba Cercanas o Solo Key. Solo Key elimina expresamente la condición del año, conserva la compatibilidad tonal y ordena por tonalidad exacta, ranking y cercanía de BPM. Si la tonalidad no se conoce, corrígela en Ajustes. Los años de lista no se aceptan en los filtros de estreno; las etiquetas de archivos locales se identifican como datos declarados.
 
 Al elegir BIBLIOTECA se indexan las etiquetas de tus canciones sin analizar las ondas de todos los archivos. Las pistas locales con información suficiente se muestran como LOCAL (sin ranking): no se afirma que hayan sido éxitos. Si faltan claves, entra en Ajustes > Analizar Keys de biblioteca, idealmente con el mezclador detenido; la estimación usa un hilo de trabajo y guarda los resultados por archivo y fecha de modificación. No se inventa año cuando no existe información; usa Solo Key para sugerencias sin año. El análisis tonal de audio es estimativo. Comprueba la compatibilidad a oído. 
 
@@ -43,7 +43,7 @@ Al elegir BIBLIOTECA se indexan las etiquetas de tus canciones sin analizar las 
 3. En Smart Mix, pulsa Rankings > Importar CSV > la fuente y region correctas. Se conserva la lista localmente en rankings.csv. Si el periodo ISO YYYY-MM-DD aparece en el nombre del archivo o en una columna de fecha del ranking, queda registrado; si no, no se inventa una fecha. Para evitar mezclar paises en un archivo, importa cada lista por separado.
 4. El filtro de fuente permite Todas, Billboard, Spotify, Shazam y Biblioteca local. Seleccionar Ver Top muestra los puestos sin filtros musicales. Desactivalo para buscar por anio y Key.
 5. Las listas CSV normalmente no contienen Key ni BPM. Smart Mix intenta completar estos datos con coincidencias exactas de artista y titulo en la biblioteca local y los catalogos existentes. Si no se conocen, el Top muestra Key ? y esas pistas no entran en las recomendaciones armonicas. Analiza Keys de biblioteca si quieres buscar mezclas con canciones locales sin etiquetas. Las canciones solo se cargan si el archivo de audio existe en tu biblioteca.
-6. El ano de una lista no demuestra el ano de estreno. Solo anio de estreno filtra por datos de lanzamiento. Si el ranking tiene ano de lista, se muestra como lista, no como estreno. Se conservan historiales por fuente, mercado y fecha; importar el mismo periodo lo reemplaza. Si el CSV no indica fecha, nuevas importaciones de la misma fuente y mercado sin fecha reemplazan las anteriores.
+6. El ano de una lista no demuestra el ano de estreno. Los filtros por año usan datos de lanzamiento; Ver Top y Solo Key no tienen restricción de año. Si el ranking tiene ano de lista, se muestra como lista, no como estreno. Se conservan historiales por fuente, mercado y fecha; importar el mismo periodo lo reemplaza. Si el CSV no indica fecha, nuevas importaciones de la misma fuente y mercado sin fecha reemplazan las anteriores.
 
 Las plataformas tienen controles de acceso propios. No se integran APIs privadas, claves ni captchas; se importa el CSV de forma manual. Los rankings se pueden utilizar sin Internet una vez guardados. No se afirma que un archivo local sin ranking sea un exito de la lista.
 
@@ -53,6 +53,14 @@ Fuentes oficiales: https://charts.spotify.com/ ; https://www.shazam.com/charts/t
 - Al cargar una pista, la búsqueda usa primero etiquetas, catálogo local y caché de referencias por archivo y fecha de modificación. Los análisis se guardan para posteriores sesiones.
 - Si falta Key, analiza primero 12 ventanas de audio; si la confianza no basta, vuelve al análisis de 40 ventanas. Son estimaciones, verifica a oído.
 - El BPM no bloquea las sugerencias: se calcula después en segundo plano sobre hasta 30 segundos de audio, y actualiza el orden. No cambia el BPM de los platos ni modifica el archivo.
-- Si falta el año pero existe Key, aparecen sugerencias provisionales por tonalidad con un aviso explícito (no se afirma que sean del mismo año). Al recibir el año, se aplica de nuevo tu filtro original; Año + Key sigue exigiendo ambos datos cuando están disponibles.
+- En V1.5 se elimina la búsqueda provisional por Key en los modos con año. Si quieres ignorar el año, selecciona explícitamente Solo Key.
 - Las consultas de metadatos y descargas de catálogo se procesan por separado. El catálogo y los rankings importados se reutilizan sin recargar ni ordenar todos sus datos en cada búsqueda. La biblioteca muestra resultados parciales durante el indexado.
 - Los resultados pueden tardar más si faltan etiquetas, el disco es lento o la Key no es clara. Recomendamos analizar la biblioteca antes de tocar en vivo.
+
+## V1.5 YEAR FIX: año de estreno, no año de ranking
+- **Año + Key:** muestra únicamente coincidencias por el mismo año de lanzamiento informado y la misma tonalidad exacta. **Armónica:** mismo año con tonalidades compatibles. **Cercanas:** amplía expresamente a +/- 2 años. **Solo Key:** ignora el año. Ver Top explora puestos, sin recomendar por año o Key.
+- No se utiliza el año del #1 de Billboard ni la fecha de descarga/ranking de Spotify o Shazam como fecha de estreno. Una pista de 2019 que reaparece en una lista de 2023 no se clasifica como estreno de 2023. Si falta el año de referencia, activa Internet para buscarlo o completa el dato en Ajustes > Buscar; no aparecen coincidencias de otros años por defecto.
+- Los resultados muestran primero el año y la clase de dato: estreno MB (primer lanzamiento de la grabación encontrado por coincidencia de MusicBrainz), estreno informado, año declarado (dataset) o año etiqueta (metadatos del archivo). Las etiquetas y las fechas declaradas pueden corresponder a reediciones; revisa y corrige manualmente si es necesario. Las fechas en conflicto de igual confianza se excluyen hasta que se resuelvan.
+- Se incorpora una muestra histórica de 854 canciones muy reproducidas según el conjunto de datos de 2023, con año declarado, BPM y clave. No son rankings oficiales vigentes; el puesto se calcula por reproducciones dentro de esa muestra. No hay audio. Los años no se verificaron individualmente.
+- Internet permite consultar MusicBrainz por artista/título exactos, guardar el primer lanzamiento encontrado y completar en segundo plano hasta 8 candidatos por referencia/filtro. Los resultados disponibles se muestran de inmediato y solo se añaden nuevas coincidencias si el año corresponde. Las consultas están espaciadas al menos 1.1 s; si no hay coincidencia exacta o no existe información, no se inventa el año.
+- Para importar datos propios, usa year_kind=release para un año de estreno explícito o year_kind=reported para una fecha declarada. Un CSV sin una clase de año no puede demostrar que sea año de estreno. El año de lista debe usar year_kind=chart. No se garantiza que cada pista de 2024 o posterior tenga datos offline: incorpora catálogos o activa Internet.

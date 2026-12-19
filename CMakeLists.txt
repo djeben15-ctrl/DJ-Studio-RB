@@ -99,7 +99,7 @@ juce_add_gui_app(RBSmartMix
 juce_add_binary_data(RBSmartMixHits
     NAMESPACE RBHitsData
     HEADER_NAME RBHitsData.h
-    SOURCES Resources/billboard_hits.csv
+    SOURCES Resources/billboard_hits.csv Resources/spotify_release_hits.csv
 )
 
 target_sources(RBSmartMix

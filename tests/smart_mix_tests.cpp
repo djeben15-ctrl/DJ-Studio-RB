@@ -47,6 +47,26 @@ int main(int argc,char** argv){
  auto millis=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-begin).count();
  assert(fast.size()==50&&fast.front().artist=="Artist1"&&fast.back().rank==51);
  std::cout<<"50k catalog provisional key search: "<<millis<<" ms\n";
+ // A song released in 2019 and resurfacing in a 2023 chart cannot match 2023
+ // in any release-year mode, even if its key is exact.
+ auto resurfaced=parseRanking("Rank,Title,Artist,Release Year,Chart Date,Key\n1,Old hit,Artist,2019,2023-06-01,8A\n","Shazam","PE","chart.csv");
+ auto chartOnly=parseRanking("Rank,Title,Artist,Chart Date,Key\n2,Unknown release,Other,2023-06-01,8A\n","Spotify","PE","chart.csv");
+ assert(resurfaced.size()==1&&resurfaced[0].year==2019&&resurfaced[0].chartYear==2023);
+ assert(chartOnly.size()==1&&chartOnly[0].year==2023&&releaseConfidence(chartOnly[0])==0);
+ auto ambiguous=parseCatalog("artist,title,year,key,bpm,rank\nA,B,2023,8A,100,1\n");
+ assert(ambiguous.size()==1&&releaseConfidence(ambiguous[0])==0);
+ auto both=resurfaced;both.push_back(chartOnly[0]);
+ auto allow=[](const Hit&){return true;};
+ assert(recommendByRelease(both,2023,"8A",120,false,"","",0,allow).empty());
+ assert(recommendByRelease(both,2019,"8A",120,false,"","",0,allow).size()==1);
+ assert(recommendByRelease(both,0,"8A",120,false,"","",0,allow).empty());
+ assert(recommendByRelease(both,0,"8A",120,false,"","",-1,allow).size()==2);
+ auto known=chartOnly[0];known.year=2018;known.yearKind="musicbrainz";
+ enrichRanking(chartOnly[0],known);
+ assert(chartOnly[0].year==2018&&chartOnly[0].chartYear==2023&&releaseConfidence(chartOnly[0])==4);
+ assert(parseCatalog(serialize(chartOnly))[0].chartYear==2023);
+ auto tag=known;tag.year=2023;tag.yearKind="library";
+ enrichRanking(chartOnly[0],tag);assert(chartOnly[0].year==2018);
  if(argc>1){
      std::ifstream f(argv[1]);std::ostringstream stream;stream<<f.rdbuf();
      auto bundled=parseCatalog(stream.str(),true);
@@ -55,6 +75,15 @@ int main(int argc,char** argv){
      assert(valid>1000);
      assert(!recommend(bundled,2022,"8A",120,true,"","",2).empty());
      std::cout<<"Bundled chart: "<<bundled.size()<<" records, "<<valid<<" usable keys\n";
+ }
+ if(argc>2){
+     std::ifstream f(argv[2]);std::ostringstream stream;stream<<f.rdbuf();
+     const auto dated=parseCatalog(stream.str(),true);
+     assert(dated.size()>800);
+     for(auto& h:dated){assert(releaseConfidence(h)==2&&h.source=="Spotify"&&!h.key.empty());}
+     const auto matches=recommendByRelease(dated,2022,"8A",120,false,"","",0,[](const Hit&){return true;});
+     assert(!matches.empty());for(const auto& h:matches)assert(h.year==2022&&h.key=="8A");
+     std::cout<<"Dated catalog: "<<dated.size()<<" entries; strict 2022 + 8A test passed\n";
  }
  std::cout<<"Smart Mix core: all tests passed\n";
 }

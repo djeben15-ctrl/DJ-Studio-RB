@@ -13,7 +13,7 @@ namespace rbsmart
 struct Hit
 {
     std::string artist, title, key, genre, path, yearKind, revision, source, market, period;
-    int year = 0, rank = 0;
+    int year = 0, rank = 0, chartYear = 0;
     double bpm = 0;
 };
 
@@ -117,7 +117,7 @@ inline std::vector<Hit> parseCatalog(const std::string& text, bool remote = fals
     auto year = index(chart ? "date" : "year"), k = index(chart ? "simplified_key" : "key");
     auto bpm = index("bpm"), rank = index("rank"), genre = index(chart ? "cdr_genre" : "genre");
     auto path = index("path"), kind = index("year_kind"), revision = index("revision");
-    auto source = index("chart_source"), market=index("chart_market"), period=index("chart_period");
+    auto source = index("chart_source"), market=index("chart_market"), period=index("chart_period"), chartYear=index("chart_year");
     if (artist < 0 || title < 0 || year < 0 || k < 0 || (!chart && rank < 0)) return {};
     std::vector<Hit> out;
     for (size_t i=1; i<rows.size(); ++i)
@@ -130,9 +130,14 @@ inline std::vector<Hit> parseCatalog(const std::string& text, bool remote = fals
         h.rank=chart?1:std::atoi(get(rank).c_str());
         // Do not let an Internet catalog set a path on this machine.
         h.path=remote?std::string{}:get(path);
-        h.yearKind=chart?"chart":(get(kind)=="chart"?"chart":((!remote&&get(kind)=="library")?"library":"release"));
+        const auto declared=get(kind);
+        h.yearKind=chart||declared=="chart"?"chart":
+            (declared=="musicbrainz"?"musicbrainz":(declared=="release"?"release":
+            (declared=="library"?"library":(declared=="reported"?"reported":"unknown"))));
         h.revision=remote?std::string{}:get(revision);
         h.source=chart?"Billboard":get(source); h.market=get(market);h.period=get(period);
+        h.chartYear=std::atoi(get(chartYear).c_str());
+        if(h.yearKind=="chart"&&h.chartYear==0)h.chartYear=h.year;
         if (((h.year>=1900 && h.year<=2100)||((h.yearKind=="library"||h.source=="Spotify"||h.source=="Shazam")&&h.year==0)) && h.rank>0 && !h.artist.empty() && !h.title.empty())
             out.push_back(std::move(h));
     }
@@ -146,10 +151,10 @@ inline std::string quote(const std::string& s)
 }
 inline std::string serialize(const std::vector<Hit>& hits)
 {
-    std::string s="artist,title,year,key,bpm,rank,genre,path,year_kind,revision,chart_source,chart_market,chart_period\n";
+    std::string s="artist,title,year,key,bpm,rank,genre,path,year_kind,revision,chart_source,chart_market,chart_period,chart_year\n";
     for(const auto& h:hits)
         s+=quote(h.artist)+","+quote(h.title)+","+std::to_string(h.year)+","+quote(h.key)+","+
-          std::to_string(h.bpm)+","+std::to_string(h.rank)+","+quote(h.genre)+","+quote(h.path)+","+quote(h.yearKind)+","+quote(h.revision)+","+quote(h.source)+","+quote(h.market)+","+quote(h.period)+"\n";
+          std::to_string(h.bpm)+","+std::to_string(h.rank)+","+quote(h.genre)+","+quote(h.path)+","+quote(h.yearKind)+","+quote(h.revision)+","+quote(h.source)+","+quote(h.market)+","+quote(h.period)+","+std::to_string(h.chartYear)+"\n";
     return s;
 }
 // Chart period is separate from release date. Read an ISO date only; never guess
@@ -197,7 +202,7 @@ inline std::vector<Hit> parseRanking(const std::string& content,const std::strin
         keyCol=find({"key","tonality","camelot","musicalkey"});
         bpm=find({"bpm","tempo"});
         date=find({"chartdate","chartperiod","date","chartyear","yearofchart"});
-        release=find({"releaseyear","releasedate","originalreleasedate","yearofrelease"});
+        release=find({"originalreleaseyear","originalreleasedate","releasedyear","releaseyear","releasedate","yearofrelease"});
         if(rank>=0&&artist>=0&&title>=0)break;
     }
     if(first>=data.size()||first>=8||rank<0||artist<0||title<0)return {};
@@ -217,6 +222,7 @@ inline std::vector<Hit> parseRanking(const std::string& content,const std::strin
         auto y=knownYear(get(release));h.yearKind=y>0?"release":"chart";
         h.year=y>0?y:knownYear(dateText);
         if(h.year==0&&!h.period.empty())h.year=knownYear(h.period);
+        h.chartYear=knownYear(dateText);if(h.chartYear==0&&!h.period.empty())h.chartYear=knownYear(h.period);
         h.key=key(get(keyCol));h.bpm=std::atof(get(bpm).c_str());
         if(h.bpm<40||h.bpm>300)h.bpm=0;
         out.push_back(std::move(h));
@@ -225,13 +231,24 @@ inline std::vector<Hit> parseRanking(const std::string& content,const std::strin
 }
 // Copy only missing musical facts from an exact artist/title match. No guessing;
 // a chart date never becomes the release date just because the song is old.
+// Keep chart years separate from release facts. A file tag or a dataset's
+// release_year is declared metadata, not an independently verified first release.
+inline int releaseConfidence(const Hit& h)
+{
+    if(h.year<1900||h.year>2100)return 0;
+    if(h.yearKind=="musicbrainz")return 4;
+    if(h.yearKind=="release")return 3;
+    if(h.yearKind=="reported")return 2;
+    if(h.yearKind=="library")return 1;
+    return 0;
+}
 inline void enrichRanking(Hit& ranking,const Hit& known)
 {
     if(normal(ranking.artist)!=normal(known.artist)||normal(ranking.title)!=normal(known.title))return;
     if(ranking.key.empty())ranking.key=known.key;
     if(ranking.bpm<=0)ranking.bpm=known.bpm;
     if(ranking.path.empty()&&!known.path.empty())ranking.path=known.path;
-    if(known.year>0&&(ranking.year<=0||(known.yearKind=="release"&&ranking.yearKind!="release")))
+    if(releaseConfidence(known)>releaseConfidence(ranking))
     {ranking.year=known.year;ranking.yearKind=known.yearKind;}
 }
 inline bool matchesFile(const Hit& h, const std::string& name)
@@ -267,6 +284,15 @@ inline std::vector<Hit> recommendFiltered(const std::vector<Hit>& hits, int year
     });
     if(out.size()>50) out.resize(50);
     return out;
+}
+template<class Predicate>
+inline std::vector<Hit> recommendByRelease(const std::vector<Hit>& hits,int year,const std::string& tonic,
+                                  double bpm,bool harmonics,const std::string& artist,
+                                  const std::string& title,int yearTolerance,Predicate allowed)
+{
+    return recommendFiltered(hits,year,tonic,bpm,harmonics,artist,title,yearTolerance,[&](const Hit& h){
+        return allowed(h)&&(yearTolerance<0||releaseConfidence(h)>0);
+    });
 }
 inline std::vector<Hit> recommend(const std::vector<Hit>& hits, int year, const std::string& tonic,
                                   double bpm, bool harmonics, const std::string& artist,
