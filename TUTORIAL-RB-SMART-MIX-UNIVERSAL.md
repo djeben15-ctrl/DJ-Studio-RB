@@ -1,4 +1,4 @@
-# RB Smart Mix Universal V1.3
+# RB Smart Mix Universal V1.4 FAST
 Aplicación independiente para Mac Intel, objetivo macOS 10.13 High Sierra. No reemplaza ni instala DJ Studio RB. Cierra cualquier instancia anterior de RB Smart Mix antes de usar esta edición.
 
 ## Instalación
@@ -48,3 +48,11 @@ Al elegir BIBLIOTECA se indexan las etiquetas de tus canciones sin analizar las 
 Las plataformas tienen controles de acceso propios. No se integran APIs privadas, claves ni captchas; se importa el CSV de forma manual. Los rankings se pueden utilizar sin Internet una vez guardados. No se afirma que un archivo local sin ranking sea un exito de la lista.
 
 Fuentes oficiales: https://charts.spotify.com/ ; https://www.shazam.com/charts/top-200/peru ; https://www.shazam.com/charts/top-200/world .
+
+## V1.4 FAST: recomendaciones sin esperar el BPM
+- Al cargar una pista, la búsqueda usa primero etiquetas, catálogo local y caché de referencias por archivo y fecha de modificación. Los análisis se guardan para posteriores sesiones.
+- Si falta Key, analiza primero 12 ventanas de audio; si la confianza no basta, vuelve al análisis de 40 ventanas. Son estimaciones, verifica a oído.
+- El BPM no bloquea las sugerencias: se calcula después en segundo plano sobre hasta 30 segundos de audio, y actualiza el orden. No cambia el BPM de los platos ni modifica el archivo.
+- Si falta el año pero existe Key, aparecen sugerencias provisionales por tonalidad con un aviso explícito (no se afirma que sean del mismo año). Al recibir el año, se aplica de nuevo tu filtro original; Año + Key sigue exigiendo ambos datos cuando están disponibles.
+- Las consultas de metadatos y descargas de catálogo se procesan por separado. El catálogo y los rankings importados se reutilizan sin recargar ni ordenar todos sus datos en cada búsqueda. La biblioteca muestra resultados parciales durante el indexado.
+- Los resultados pueden tardar más si faltan etiquetas, el disco es lento o la Key no es clara. Recomendamos analizar la biblioteca antes de tocar en vivo.

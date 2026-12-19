@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test Smart Mix core
         run: |
-          clang++ -std=c++17 -Wall -Wextra -I Source tests/smart_mix_tests.cpp -o /tmp/rb-smart-mix-tests
+          clang++ -O2 -std=c++17 -Wall -Wextra -I Source tests/smart_mix_tests.cpp -o /tmp/rb-smart-mix-tests
           /tmp/rb-smart-mix-tests Resources/billboard_hits.csv
       - name: Configure independent app
         run: |
@@ -38,11 +38,11 @@ jobs:
           mkdir -p dist/RB-Smart-Mix-Universal
           cp -R "$APP_PATH" dist/RB-Smart-Mix-Universal/
           cp TUTORIAL-RB-SMART-MIX-UNIVERSAL.md Resources/CATALOG-SOURCE.md dist/RB-Smart-Mix-Universal/
-          ditto -c -k --sequesterRsrc --keepParent dist/RB-Smart-Mix-Universal "dist/RB-Smart-Mix-Universal-V1.3-macOS-Intel.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/RB-Smart-Mix-Universal "dist/RB-Smart-Mix-Universal-V1.4-FAST-macOS-Intel.zip"
       - name: Upload independent ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: RB-Smart-Mix-Universal-V1.3-macOS-High-Sierra
-          path: dist/RB-Smart-Mix-Universal-V1.3-macOS-Intel.zip
+          name: RB-Smart-Mix-Universal-V1.4-FAST-macOS-High-Sierra
+          path: dist/RB-Smart-Mix-Universal-V1.4-FAST-macOS-Intel.zip
           if-no-files-found: error
           retention-days: 14

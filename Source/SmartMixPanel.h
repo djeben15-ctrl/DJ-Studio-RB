@@ -24,7 +24,7 @@ class SmartMixPanel final : public juce::Component, private juce::ListBoxModel
         double rate=0, bpm=0;
         juce::String artist, title, year, key, keyOrigin, yearOrigin, manualYear, manualKey;
         int serial=0;
-        bool pending=false, analysed=false, lookupDone=false;
+        bool pending=false, analysed=false, lookupDone=false, tagsReady=false;
     };
     static constexpr int limitBytes=8*1024*1024;
     static constexpr const char* catalogUrl=
@@ -127,15 +127,19 @@ public:
         bundledHits=rbsmart::parseCatalog(std::string(RBHitsData::billboard_hits_csv, static_cast<size_t>(RBHitsData::billboard_hits_csvSize)),true);
         for(auto& h:bundledHits)h.source="Billboard";
 #endif
+        for(auto h:readCache("reference-index.csv")) referenceCache.emplace(h.path,std::move(h));
         loadReleaseCache(); syncButtons(); showReference();
     }
     ~SmartMixPanel() override
     {
         netToken->store(-1);
+        for(auto& token:analysisTokens) token->store(-1);
         libraryToken->store(-1);
         list.setModel(nullptr);
         libraryPool.removeAllJobs(true,5000);
-        analysisPool.removeAllJobs(true,3000);
+        analysisPool.removeAllJobs(true,5000);
+        tempoPool.removeAllJobs(true,5000);
+        downloadPool.removeAllJobs(true,12000);
         networkPool.removeAllJobs(true,12000);
     }
     bool isSmartEnabled() const {return enable.getToggleState();}
@@ -148,7 +152,7 @@ public:
         d.yearOrigin=d.year.isNotEmpty()?"etiqueta":"";
         d.key=metadata.getValue("initialkey",metadata.getValue("key",{}));
         d.keyOrigin=d.key.isNotEmpty()?"etiqueta":"";
-        d.pending=false;d.analysed=false;d.lookupDone=false;d.manualYear.clear();d.manualKey.clear();
+        d.pending=false;d.analysed=false;d.lookupDone=false;d.tagsReady=false;analysisTokens[deck]->store(d.serial);d.manualYear.clear();d.manualKey.clear();
         // Most DJ file names already use Artist - Title, even when tags are absent.
         auto name=file.getFileNameWithoutExtension();
         int split=name.indexOf(" - ");
@@ -179,7 +183,7 @@ public:
         d.yearOrigin = d.year.isNotEmpty() ? "etiqueta" : "";
         d.key = metadata.getValue("initialkey", metadata.getValue("key", {}));
         d.keyOrigin = d.key.isNotEmpty() ? "etiqueta" : "";
-        d.pending = false; d.analysed = false; d.lookupDone = false;
+        d.pending = false; d.analysed = false; d.lookupDone = false; d.tagsReady=false; analysisTokens[deck]->store(d.serial);
         d.manualYear.clear(); d.manualKey.clear();
         const auto name = file.getFileNameWithoutExtension();
         const int split = name.indexOf(" - ");
@@ -217,7 +221,7 @@ public:
         if (deck<0 || deck>1) return;
         const int serial=decks[deck].serial+1;
         decks[deck]=Deck{};
-        decks[deck].serial=serial;
+        decks[deck].serial=serial; analysisTokens[deck]->store(serial);
         if (selected==deck) showReference();
     }
     void setDirectLoadAvailable(bool connected)
@@ -229,7 +233,7 @@ public:
     }
     void setLibrary(const juce::Array<juce::File>& files)
     {
-        libraryIndex.clear(); libraryFiles=files; libraryTracks.clear();
+        libraryIndex.clear(); libraryFiles=files; libraryTracks.clear(); catalogDirty=true;
         for(const auto& f:files) libraryIndex.emplace(rbsmart::normal(f.getFileNameWithoutExtension().toStdString()),f);
         scanLibraryTags(false);
         search();
@@ -284,9 +288,12 @@ private:
     juce::ComboBox deckChoice,sourceFilter;
     juce::TextEditor year,tonic;
     juce::ListBox list;
-    juce::ThreadPool analysisPool{1},networkPool{1},libraryPool{1};
+    juce::ThreadPool analysisPool{1},tempoPool{1},networkPool{1},downloadPool{1},libraryPool{1};
     std::unique_ptr<juce::FileChooser> chooser;
-    std::vector<Hit> localHits,onlineHits,bundledHits,libraryTracks,rankingHits,results;
+    std::vector<Hit> localHits,onlineHits,bundledHits,libraryTracks,rankingHits,results,combinedCatalog;
+    bool catalogDirty=true;
+    std::unordered_map<std::string,Hit> referenceCache;
+    std::array<std::shared_ptr<std::atomic<int>>,2> analysisTokens{{std::make_shared<std::atomic<int>>(0),std::make_shared<std::atomic<int>>(0)}};
     juce::Array<juce::File> libraryFiles;
     int libraryGeneration=0;
     bool libraryScanning=false;
@@ -437,6 +444,14 @@ private:
                 }
                 tracks.push_back(std::move(h));
                 if(++processed%50==0) sendProgress(processed);
+                if(!estimate&&(processed==50||processed%500==0))
+                    juce::MessageManager::callAsync([safe,gen,partial=tracks]() mutable {
+                        if(auto* self=safe.getComponent()) if(self->libraryGeneration==gen)
+                        {
+                            self->libraryTracks=std::move(partial);self->catalogDirty=true;
+                            self->showReference();
+                        }
+                    });
             }
             if(token->load()!=gen) return;
             auto serialized=rbsmart::serialize(tracks);
@@ -444,7 +459,7 @@ private:
             juce::MessageManager::callAsync([safe,gen,tracks=std::move(tracks)]() mutable {
                 if(auto* self=safe.getComponent()) if(self->libraryGeneration==gen)
                 {
-                    self->libraryTracks=std::move(tracks); self->libraryScanning=false;
+                    self->libraryTracks=std::move(tracks); self->libraryScanning=false; self->catalogDirty=true;
                     for(const auto& h:self->libraryTracks)
                     {
                         auto a=rbsmart::normal(h.artist),t=rbsmart::normal(h.title);
@@ -514,7 +529,7 @@ private:
         }
         return best>=0.5&&best-second>=0.035?js(rbsmart::camelot(root,isMinor)):juce::String{};
     }
-    static juce::String estimateKeyFromFile(const Deck& d)
+    static juce::String estimateKeyFromFile(const Deck& d, int windows=40, const std::function<bool()>& cancelled={})
     {
         constexpr int order = 13, n = 1 << order;
         juce::AudioFormatManager formats;
@@ -531,10 +546,11 @@ private:
                 juce::MathConstants<float>::twoPi * i / (n - 1));
 
         std::array<double, 12> chroma{};
-        for (int part = 0; part < 40; ++part)
+        for (int part = 0; part < windows; ++part)
         {
+            if(cancelled&&cancelled()) return {};
             const auto pos = static_cast<juce::int64>((reader->lengthInSamples - n)
-                * (0.12 + 0.76 * part / 39.0));
+                * (0.12 + 0.76 * part / static_cast<double>(windows-1)));
             sample.clear();
             if (!reader->read(&sample, 0, n, pos, true, true))
                 continue;
@@ -602,7 +618,7 @@ private:
             ? js(rbsmart::camelot(root, isMinor)) : juce::String{};
     }
 
-    static double estimateBpmFromFile(const juce::File& file)
+    static double estimateBpmFromFile(const juce::File& file, const std::function<bool()>& cancelled)
     {
         juce::AudioFormatManager formats;
         formats.registerBasicFormats();
@@ -615,10 +631,15 @@ private:
         constexpr int chunk = 4096;
         juce::AudioBuffer<float> block(channels, chunk);
         std::vector<soundtouch::SAMPLETYPE> interleaved(static_cast<size_t>(chunk) * channels);
-        for (juce::int64 offset = 0; offset < reader->lengthInSamples; offset += chunk)
+        // A short continuous excerpt is sufficient for a useful tempo estimate.
+        const auto limit=juce::jmin(reader->lengthInSamples,static_cast<juce::int64>(reader->sampleRate*30.0));
+        const auto start=juce::jmin(static_cast<juce::int64>(reader->sampleRate*8.0),reader->lengthInSamples-limit);
+        const auto end=start+limit;
+        for (juce::int64 offset = start; offset < end; offset += chunk)
         {
+            if(cancelled()) return 0.0;
             const int count = static_cast<int>(juce::jmin<juce::int64>(
-                chunk, reader->lengthInSamples - offset));
+                chunk, end - offset));
             block.clear();
             if (!reader->read(&block, 0, count, offset, true, true))
                 break;
@@ -631,30 +652,110 @@ private:
         return std::isfinite(bpm) && bpm >= 60.0 && bpm <= 200.0 ? bpm : 0.0;
     }
 
+    static std::string revisionOf(const juce::File& f)
+    {
+        return (juce::String(f.getLastModificationTime().toMilliseconds())+":"+juce::String(f.getSize())).toStdString();
+    }
+    void rememberReference(const Deck& d)
+    {
+        // Cache actual file tags and estimates only, not chart dates or manual overrides.
+        if(!d.file.existsAsFile())return;
+        Hit h; h.path=d.file.getFullPathName().toStdString(); h.revision=revisionOf(d.file);
+        h.artist=(d.artist.isEmpty()?juce::String("Artista sin etiqueta"):d.artist).toStdString();
+        h.title=(d.title.isEmpty()?d.file.getFileNameWithoutExtension():d.title).toStdString();
+        h.year=d.yearOrigin=="etiqueta"||d.yearOrigin=="cache local"?d.year.getIntValue():0;
+        if(h.year<1900||h.year>2100)h.year=0;
+        h.key=rbsmart::key(d.key.toStdString());h.bpm=d.bpm;h.yearKind="library";h.rank=999999;
+        if(h.key.empty()&&h.year==0&&h.bpm<=0.0)return;
+        if(referenceCache.size()>=512&&referenceCache.find(h.path)==referenceCache.end())referenceCache.erase(referenceCache.begin());
+        const auto path=h.path; referenceCache[path]=std::move(h);
+        std::vector<Hit> saved;saved.reserve(referenceCache.size());
+        for(const auto& entry:referenceCache)saved.push_back(entry.second);
+        auto data=rbsmart::serialize(saved);if(data.size()<=limitBytes)cache("reference-index.csv").replaceWithText(js(data));
+    }
+    void useReferenceCache(Deck& d)
+    {
+        const auto path=d.file.getFullPathName().toStdString(), stamp=revisionOf(d.file);
+        auto it=referenceCache.find(path);
+        const Hit* cached=it!=referenceCache.end()&&it->second.revision==stamp?&it->second:nullptr;
+        if(!cached)
+            for(const auto& track:libraryTracks)if(track.path==path&&track.revision==stamp){cached=&track;break;}
+        if(!cached)return;
+        const auto& h=*cached;
+        if(d.artist.isEmpty()&&h.artist!="Artista sin etiqueta")d.artist=js(h.artist);
+        if(d.title.isEmpty()||d.title==d.file.getFileNameWithoutExtension())d.title=js(h.title);
+        if(d.year.getIntValue()<1900&&h.year>=1900){d.year=juce::String(h.year);d.yearOrigin="cache local";}
+        if(rbsmart::key(d.key.toStdString()).empty()&&!h.key.empty()){d.key=js(h.key);d.keyOrigin="cache local";}
+        if(d.bpm<=0)d.bpm=h.bpm;
+        d.tagsReady=true;
+    }
+    // Update only the stage that completed; do not overwrite a manual correction
+    // or a release lookup which completed while the worker was running.
+    void acceptAnalysis(const Deck& copy,int deck,bool finalKey)
+    {
+        auto& d=decks[deck];
+        if(d.serial!=copy.serial)return;
+        d.artist=copy.artist;d.title=copy.title;d.tagsReady=true;
+        if(copy.year.getIntValue()>=1900){d.year=copy.year;d.yearOrigin=copy.yearOrigin;}
+        if(!rbsmart::key(copy.key.toStdString()).empty()){d.key=copy.key;d.keyOrigin=copy.keyOrigin;}
+        if(copy.bpm>0)d.bpm=copy.bpm;
+        d.pending=!finalKey;d.analysed=finalKey;
+        if(finalKey)rememberReference(copy);
+        if(selected==deck){showReference();maybeLookupRelease(deck);}
+    }
     void startAnalysis(int deck)
     {
         auto& d=decks[deck];
         if(!enable.getToggleState() || !d.file.existsAsFile() || d.pending || d.analysed) return;
+        useReferenceCache(d);
         d.pending=true;
         juce::Component::SafePointer<SmartMixPanel> safe(this);
+        const auto* match=identify(d);
+        auto catalogKey=match?match->key:std::string{};
         auto copy=d;
-        analysisPool.addJob(std::function<void()>([safe,copy,deck]() mutable {
-            readTags(copy);
+        auto token=analysisTokens[deck];
+        analysisPool.addJob(std::function<void()>([safe,copy,deck,catalogKey,token]() mutable {
+            auto cancelled=[&]{return token->load()!=copy.serial;};
+            if(cancelled()) return;
+            const auto before=releaseKey(copy);
+            if(!copy.tagsReady)readTags(copy);
+            const bool sameIdentity=before==releaseKey(copy);
             auto k=rbsmart::key(copy.key.toStdString());
-            if(copy.bpm<=0.0) copy.bpm=estimateBpmFromFile(copy.file);
-            if(k.empty()) { copy.key=copy.audio?estimateKey(copy):estimateKeyFromFile(copy); copy.keyOrigin=copy.key.isEmpty()?"":"estimada"; }
-            else copy.key=js(k);
-            copy.pending=false; copy.analysed=true;
+            if(!k.empty())copy.key=js(k);
+            // Publish tags before any FFT or BPM decoding.
             juce::MessageManager::callAsync([safe,copy,deck]{
+                if(auto* self=safe.getComponent())self->acceptAnalysis(copy,deck,false);
+            });
+            if(k.empty()&&(catalogKey.empty()||!sameIdentity)&&!cancelled())
+            {
+                copy.key=copy.audio?estimateKey(copy):estimateKeyFromFile(copy,12,cancelled);
+                if(copy.key.isEmpty()&&!copy.audio&&!cancelled())copy.key=estimateKeyFromFile(copy,40,cancelled);
+                copy.keyOrigin=copy.key.isEmpty()?"":"estimada";
+            }
+            if(cancelled())return;
+            juce::MessageManager::callAsync([safe,copy,deck,token]{
                 if(auto* self=safe.getComponent())
-                    if(self->decks[deck].serial==copy.serial)
-                    {
-                        auto latest=copy;
-                        latest.manualYear=self->decks[deck].manualYear;
-                        latest.manualKey=self->decks[deck].manualKey;
-                        self->decks[deck]=std::move(latest);
-                        if(self->selected==deck) {self->showReference();self->maybeLookupRelease(deck);}
-                    }
+                {
+                    if(token->load()!=copy.serial)return;
+                    self->acceptAnalysis(copy,deck,true);
+                    // Tempo is optional for recommendations: run it separately,
+                    // after the first useful suggestions have already appeared.
+                    if(copy.bpm<=0.0)
+                        self->tempoPool.addJob(std::function<void()>([safe,copy,deck,token]() mutable {
+                            auto cancelled=[&]{return token->load()!=copy.serial;};
+                            if(cancelled())return;
+                            copy.bpm=estimateBpmFromFile(copy.file,cancelled);
+                            if(cancelled()||copy.bpm<=0)return;
+                            juce::MessageManager::callAsync([safe,copy,deck]{
+                                if(auto* s=safe.getComponent())if(s->decks[deck].serial==copy.serial)
+                                {
+                                    auto& d=s->decks[deck];if(d.bpm<=0)d.bpm=copy.bpm;
+                                    s->rememberReference(copy);
+                                    if(s->selected==deck)s->showReference();
+                                }
+                            });
+                        }));
+                }
             });
         }));
     }
@@ -684,7 +785,7 @@ private:
     void maybeLookupRelease(int deck)
     {
         auto& d=decks[deck];
-        if(!enable.getToggleState()||!online.getToggleState()||d.pending||d.lookupDone
+        if(!enable.getToggleState()||!online.getToggleState()||!d.tagsReady||d.lookupDone
             ||d.manualYear.getIntValue()>=1900||applyCachedRelease(d)||releaseKey(d).empty()) return;
         d.lookupDone=true;
         int serial=d.serial,generation=downloadGeneration;
@@ -754,7 +855,7 @@ private:
         busy=true; auto generation=++downloadGeneration; netToken->store(generation); syncButtons();
         status.setText("Descargando catalogo #1 Billboard 1958-2025...",juce::dontSendNotification);
         juce::Component::SafePointer<SmartMixPanel> safe(this);
-        networkPool.addJob(std::function<void()>([safe,generation,token=netToken]{
+        downloadPool.addJob(std::function<void()>([safe,generation,token=netToken]{
             if(token->load()!=generation) return;
             int code=0;
             auto options=juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
@@ -775,8 +876,8 @@ private:
                     self->busy=false; self->syncButtons();
                     if(hits.empty()) { self->showReference(); self->status.setText("Sin descarga | catalogo local disponible",juce::dontSendNotification); return; }
                     bool saved=cache("chart-cache.csv").replaceWithText(js(rbsmart::serialize(hits)));
-                    self->onlineHits=std::move(hits); self->showReference();
-                    self->decks[self->selected].lookupDone=false;self->maybeLookupRelease(self->selected);
+                    self->onlineHits=std::move(hits); self->catalogDirty=true; self->showReference();
+                    self->maybeLookupRelease(self->selected);
                     if(!saved) self->status.setText("Catalogo disponible; no se pudo guardar para Offline.",juce::dontSendNotification);
                 }
             });
@@ -833,7 +934,7 @@ private:
                     auto serialized=rbsmart::serialize(all);
                     if(serialized.size()>limitBytes){self->status.setText("Limite de catalogo: no se reemplazo la lista.",juce::dontSendNotification);return;}
                     const bool saved=cache("rankings.csv").replaceWithText(js(serialized));
-                    self->rankingHits=std::move(all);
+                    self->rankingHits=std::move(all); self->catalogDirty=true;
                     self->sourceFilter.setSelectedId(source=="Spotify"?3:4,juce::dontSendNotification);
                     self->browseTop.setToggleState(true,juce::dontSendNotification);
                     self->search();
@@ -856,6 +957,17 @@ private:
             if(auto it=catalog.find(id);it!=catalog.end())rbsmart::enrichRanking(h,*it->second);
         }
         return out;
+    }
+    const std::vector<Hit>& searchCatalog()
+    {
+        if(catalogDirty)
+        {
+            combinedCatalog=enrichedRankings();
+            for(auto* entries:{&localHits,&onlineHits,&bundledHits,&libraryTracks})
+                combinedCatalog.insert(combinedCatalog.end(),entries->begin(),entries->end());
+            catalogDirty=false;
+        }
+        return combinedCatalog;
     }
     bool matchesSource(const Hit& h) const
     {
@@ -885,7 +997,7 @@ private:
                     for(auto& h:hits) if(!h.path.empty()&&!juce::File::isAbsolutePath(js(h.path)))
                         h.path=file.getSiblingFile(js(h.path)).getFullPathName().toStdString();
                     bool saved=cache("local.csv").replaceWithText(js(rbsmart::serialize(hits)));
-                    self->localHits=std::move(hits); self->showReference();
+                    self->localHits=std::move(hits); self->catalogDirty=true; self->showReference();
                     if(!saved) self->status.setText("Importado, pero no se pudo guardar el catalogo.",juce::dontSendNotification);
                 }
             });
@@ -893,12 +1005,13 @@ private:
     const Hit* identify(const Deck& d) const
     {
         if(!d.file.existsAsFile()) return nullptr;
+        const auto path=d.file.getFullPathName().toStdString(), artist=rbsmart::normal(d.artist.toStdString()),
+            title=rbsmart::normal(d.title.toStdString()), name=rbsmart::normal(d.file.getFileNameWithoutExtension().toStdString());
         auto equal=[&](const Hit& h){
-            if(!h.path.empty()&&js(h.path)==d.file.getFullPathName()) return true;
-            if(d.artist.isNotEmpty()&&d.title.isNotEmpty())
-                return rbsmart::normal(h.artist)==rbsmart::normal(d.artist.toStdString()) &&
-                       rbsmart::normal(h.title)==rbsmart::normal(d.title.toStdString());
-            return rbsmart::matchesFile(h,d.file.getFileNameWithoutExtension().toStdString());
+            if(!h.path.empty()&&h.path==path)return true;
+            const auto a=rbsmart::normal(h.artist),t=rbsmart::normal(h.title);
+            if(!artist.empty()&&!title.empty())return a==artist&&t==title;
+            return !a.empty()&&!t.empty()&&(name==a+t||name==t+a);
         };
         for(auto* entries:{&localHits,&onlineHits,&bundledHits,&libraryTracks}) for(const auto& h:*entries) if(equal(h)) return &h;
         return nullptr;
@@ -954,13 +1067,11 @@ private:
         results.clear();resolvedFiles.clear();
         if(enable.getToggleState())
         {
-            auto all=enrichedRankings();all.insert(all.end(),localHits.begin(),localHits.end());all.insert(all.end(),onlineHits.begin(),onlineHits.end());
-            all.insert(all.end(),bundledHits.begin(),bundledHits.end());
-            all.insert(all.end(),libraryTracks.begin(),libraryTracks.end());
-            all.erase(std::remove_if(all.begin(),all.end(),[this](const Hit& h){return !matchesSource(h);}),all.end());
+            const auto& catalog=searchCatalog();
             if(browseTop.getToggleState())
             {
-                all.erase(std::remove_if(all.begin(),all.end(),[](const Hit& h){return h.source.empty()||h.rank<=0;}),all.end());
+                std::vector<Hit> all;
+                for(const auto& h:catalog)if(matchesSource(h)&&!h.source.empty()&&h.rank>0)all.push_back(h);
                 std::stable_sort(all.begin(),all.end(),[](const Hit& a,const Hit& b){
                     if(a.source!=b.source)return a.source<b.source;
                     if(a.market!=b.market)return a.market<b.market;
@@ -974,20 +1085,27 @@ private:
                 status.setText(results.empty()?"Importa un ranking CSV en Rankings.":juce::String(static_cast<int>(results.size()))+" puestos | Sin filtro de anio/Key",juce::dontSendNotification);
                 list.updateContent();list.deselectAllRows();if(onCount)onCount(static_cast<int>(results.size()));return;
             }
-            if(releaseOnly.getToggleState()) all.erase(std::remove_if(all.begin(),all.end(),[](const Hit& h){return h.yearKind!="release";}),all.end());
             auto& d=decks[selected];
             const auto currentPath=d.file.getFullPathName().toStdString();
-            all.erase(std::remove_if(all.begin(),all.end(),[&](const Hit& h){ return !h.path.empty()&&h.path==currentPath; }),all.end());
             auto artist=d.artist.toStdString(),title=d.title.toStdString();
             if(auto* h=identify(d)){artist=h->artist;title=h->title;}
-            results=rbsmart::recommend(all,year.getText().getIntValue(),rbsmart::key(tonic.getText().toStdString()),
-                d.bpm,harmonic.getToggleState()||wide.getToggleState()||keyOnly.getToggleState(),artist,title,keyOnly.getToggleState()?-1:(wide.getToggleState()?2:0));
+            const auto tonicKey=rbsmart::key(tonic.getText().toStdString());
+            const int refYear=year.getText().getIntValue();
+            const bool provisional=!keyOnly.getToggleState()&&refYear<1900;
+            const bool harmonics=harmonic.getToggleState()||wide.getToggleState()||keyOnly.getToggleState();
+            const int tolerance=(keyOnly.getToggleState()||provisional)?-1:(wide.getToggleState()?2:0);
+            const auto allowed=[&](const Hit& h){
+                return matchesSource(h)&&(!releaseOnly.getToggleState()||h.yearKind=="release")
+                    &&(currentPath.empty()||h.path!=currentPath);
+            };
+            results=rbsmart::recommendFiltered(catalog,refYear,tonicKey,d.bpm,harmonics,artist,title,tolerance,allowed);
             for(const auto& h:results)resolvedFiles.push_back(resolve(h));
-            if(all.empty()) status.setText(releaseOnly.getToggleState()?"Importa CSV de estrenos en Ajustes.":"Sin datos de esta fuente. Importa un ranking o selecciona Todas.",juce::dontSendNotification);
-            else if(rbsmart::key(tonic.getText().toStdString()).empty())
-                status.setText(d.pending?"Analizando la cancion...":"Completa Key en Ajustes.",juce::dontSendNotification);
-            else if(!keyOnly.getToggleState()&&year.getText().getIntValue()<1900)
-                status.setText("Falta anio: usa Solo Key o corrige en Ajustes.",juce::dontSendNotification);
+            if(tonicKey.empty())
+                status.setText(d.pending?"Buscando Key...":"Completa Key en Ajustes.",juce::dontSendNotification);
+            else if(results.empty()&&!std::any_of(catalog.begin(),catalog.end(),allowed))
+                status.setText(releaseOnly.getToggleState()?"Importa CSV de estrenos en Ajustes.":"Sin datos de esta fuente. Importa un ranking o selecciona Todas.",juce::dontSendNotification);
+            else if(provisional&&!results.empty())
+                status.setText(juce::String(static_cast<int>(results.size()))+" provisionales | Falta anio; solo Key",juce::dontSendNotification);
             else if(results.empty()) status.setText(libraryScanning?"Indexando biblioteca...":((sourceFilter.getSelectedId()==3||sourceFilter.getSelectedId()==4)?"Sin coincidencias con Key. Pulsa Ver Top o analiza biblioteca.":"Sin coincidencias. Prueba Cercanas o Solo Key."),juce::dontSendNotification);
             else status.setText(juce::String(static_cast<int>(results.size()))+" sugerencias | "+(keyOnly.getToggleState()?"Sin filtro de anio":(online.getToggleState()?"Online":"Offline")),juce::dontSendNotification);
         }

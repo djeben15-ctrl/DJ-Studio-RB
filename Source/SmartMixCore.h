@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include <initializer_list>
+#include <unordered_set>
 
 namespace rbsmart
 {
@@ -238,19 +239,23 @@ inline bool matchesFile(const Hit& h, const std::string& name)
     auto f=normal(name), a=normal(h.artist), t=normal(h.title);
     return !a.empty() && !t.empty() && (f==a+t || f==t+a);
 }
-inline std::vector<Hit> recommend(const std::vector<Hit>& hits, int year, const std::string& tonic,
+// Filter and deduplicate only matching candidates. Avoid quadratic scans and
+// repeated normalization of the reference for large imported chart histories.
+template<class Predicate>
+inline std::vector<Hit> recommendFiltered(const std::vector<Hit>& hits, int year, const std::string& tonic,
                                   double bpm, bool harmonics, const std::string& artist,
-                                  const std::string& title, int yearTolerance = 0)
+                                  const std::string& title, int yearTolerance, Predicate allowed)
 {
     std::vector<Hit> out;
     const bool anyYear=yearTolerance<0;
     if ((!anyYear&&year<=0) || tonic.empty()) return out;
+    const auto current=normal(artist)+"|"+normal(title);
+    std::unordered_set<std::string> seen;
     for(const auto& h:hits)
     {
-        if((!anyYear&&(h.year<=0||std::abs(h.year-year)>yearTolerance)) || !(harmonics?compatible(tonic,h.key):tonic==h.key)) continue;
-        if(normal(h.artist)==normal(artist) && normal(h.title)==normal(title)) continue;
-        if(std::any_of(out.begin(),out.end(),[&](const Hit& old){
-            return normal(old.artist)==normal(h.artist) && normal(old.title)==normal(h.title);})) continue;
+        if((!anyYear&&(h.year<=0||std::abs(h.year-year)>yearTolerance)) || !(harmonics?compatible(tonic,h.key):tonic==h.key) || !allowed(h)) continue;
+        auto id=normal(h.artist)+"|"+normal(h.title);
+        if(id==current || !seen.insert(std::move(id)).second) continue;
         out.push_back(h);
     }
     auto diff=[bpm](const Hit& h){return bpm>0 && h.bpm>0?std::abs(h.bpm-bpm):999.0;};
@@ -262,5 +267,11 @@ inline std::vector<Hit> recommend(const std::vector<Hit>& hits, int year, const 
     });
     if(out.size()>50) out.resize(50);
     return out;
+}
+inline std::vector<Hit> recommend(const std::vector<Hit>& hits, int year, const std::string& tonic,
+                                  double bpm, bool harmonics, const std::string& artist,
+                                  const std::string& title, int yearTolerance = 0)
+{
+    return recommendFiltered(hits,year,tonic,bpm,harmonics,artist,title,yearTolerance,[](const Hit&){return true;});
 }
 }

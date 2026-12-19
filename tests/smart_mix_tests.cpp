@@ -3,6 +3,7 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
+#include <chrono>
 int main(int argc,char** argv){
  using namespace rbsmart;
  assert(key("C")=="8B" && key("Am")=="8A" && key("Db")=="3B");
@@ -36,6 +37,16 @@ int main(int argc,char** argv){
  assert(recommend(shazam,2023,"8A",120,false,"","").size()==1);
  assert(recommend(spotify,2026,"8A",120,true,"","").empty());
  assert(chartPeriod("regional-pe-2025-01-01.csv")=="2025-01-01");
+ // The filtered search must preserve the established first-match and rank order.
+ auto filtered=recommendFiltered(c,2000,"8A",120,true,"","",0,[](const Hit& h){return h.yearKind=="release";});
+ assert(filtered.size()==1&&filtered[0].artist=="A");
+ std::vector<Hit> large;large.reserve(50000);
+ for(int i=0;i<50000;++i){Hit h;h.artist="Artist"+std::to_string(i%10000);h.title="Song";h.year=2020;h.key="8A";h.rank=i+1;large.push_back(h);}
+ auto begin=std::chrono::steady_clock::now();
+ auto fast=recommend(large,0,"8A",0,false,"Artist0","Song",-1);
+ auto millis=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-begin).count();
+ assert(fast.size()==50&&fast.front().artist=="Artist1"&&fast.back().rank==51);
+ std::cout<<"50k catalog provisional key search: "<<millis<<" ms\n";
  if(argc>1){
      std::ifstream f(argv[1]);std::ostringstream stream;stream<<f.rdbuf();
      auto bundled=parseCatalog(stream.str(),true);
