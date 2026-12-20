@@ -67,6 +67,21 @@ int main(int argc,char** argv){
  assert(parseCatalog(serialize(chartOnly))[0].chartYear==2023);
  auto tag=known;tag.year=2023;tag.yearKind="library";
  enrichRanking(chartOnly[0],tag);assert(chartOnly[0].year==2018);
+ // Independent criteria: year-only works with unknown reference/candidate Key,
+ // excludes chart dates, and never reintroduces a tonal restriction.
+ Hit a1;a1.artist="A";a1.title="Other key";a1.year=2005;a1.yearKind="release";a1.key="3B";a1.rank=2;
+ Hit a2=a1;a2.artist="B";a2.title="No key";a2.key="";a2.rank=1;
+ Hit a3=a1;a3.artist="C";a3.title="Harmonic";a3.year=2012;a3.key="7A";a3.rank=3;
+ Hit a4=a1;a4.artist="D";a4.title="Same key";a4.year=2013;a4.key="8A";a4.rank=4;
+ Hit a5=a1;a5.artist="E";a5.title="Chart only";a5.yearKind="chart";a5.key="8A";a5.rank=5;
+ std::vector<Hit> options{a1,a2,a3,a4,a5};
+ auto yOnly=recommendByRelease(options,2005,"",0,TonalFilter::any,"","",0,allow);
+ assert(yOnly.size()==2&&yOnly[0].title=="No key"&&yOnly[1].title=="Other key");
+ assert(recommendByRelease(options,2005,"8A",0,TonalFilter::any,"","",0,allow).size()==2);
+ assert(recommendByRelease(options,0,"8A",0,TonalFilter::harmonic,"","",-1,allow).size()==3);
+ assert(recommendByRelease(options,0,"8A",0,TonalFilter::exact,"","",-1,allow).size()==2);
+ assert(recommendByRelease(options,2005,"8A",0,TonalFilter::harmonic,"","",0,allow).empty());
+ assert(recommendByRelease(options,0,"",0,TonalFilter::any,"","",0,allow).empty());
  if(argc>1){
      std::ifstream f(argv[1]);std::ostringstream stream;stream<<f.rdbuf();
      auto bundled=parseCatalog(stream.str(),true);

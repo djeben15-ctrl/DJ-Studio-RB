@@ -1,4 +1,4 @@
-# RB Smart Mix Universal V1.5 — YEAR FIX
+# RB Smart Mix Universal V1.6 — FILTROS
 Aplicación independiente para Mac Intel, objetivo macOS 10.13 High Sierra. No reemplaza ni instala DJ Studio RB. Cierra cualquier instancia anterior de RB Smart Mix antes de usar esta edición.
 
 ## Instalación
@@ -64,3 +64,17 @@ Fuentes oficiales: https://charts.spotify.com/ ; https://www.shazam.com/charts/t
 - Se incorpora una muestra histórica de 854 canciones muy reproducidas según el conjunto de datos de 2023, con año declarado, BPM y clave. No son rankings oficiales vigentes; el puesto se calcula por reproducciones dentro de esa muestra. No hay audio. Los años no se verificaron individualmente.
 - Internet permite consultar MusicBrainz por artista/título exactos, guardar el primer lanzamiento encontrado y completar en segundo plano hasta 8 candidatos por referencia/filtro. Los resultados disponibles se muestran de inmediato y solo se añaden nuevas coincidencias si el año corresponde. Las consultas están espaciadas al menos 1.1 s; si no hay coincidencia exacta o no existe información, no se inventa el año.
 - Para importar datos propios, usa year_kind=release para un año de estreno explícito o year_kind=reported para una fecha declarada. Un CSV sin una clase de año no puede demostrar que sea año de estreno. El año de lista debe usar year_kind=chart. No se garantiza que cada pista de 2024 o posterior tenga datos offline: incorpora catálogos o activa Internet.
+
+## V1.6: filtros independientes y búsqueda manual
+Los seis botones son mutuamente excluyentes. La selección inicial sigue siendo Año + Key. Los campos Año y Key y el botón Buscar están visibles siempre, incluso sin cargar una canción. El modo Ver Top se desactiva al seleccionar cualquiera de los filtros de recomendaciones.
+
+| Filtro | Año de estreno informado | Tonalidad |
+|---|---|---|
+| Solo año | Exactamente el año escrito o detectado | Cualquier tonalidad, incluida Key desconocida |
+| Solo Key | Cualquiera, incluso desconocido | Exactamente la Key indicada |
+| Solo armonía | Cualquiera, incluso desconocido | Camelot compatible |
+| Año + Key | Mismo año | Misma Key |
+| Año + armonía | Mismo año | Camelot compatible |
+| Cercanas (+/-2) | Año indicado, más o menos dos | Camelot compatible |
+
+Para buscar 2018 sin importar la Key, pulsa Solo año, escribe 2018 y pulsa Buscar. Para buscar mezclas con la clave 8A sin importar el año, pulsa Solo armonía, escribe 8A y pulsa Buscar. Para usar los dos criterios a la vez selecciona Año + armonía o Año + Key. Solo Key ahora significa tonalidad exacta; Solo armonía conserva el antiguo modo Solo Key con Camelot compatible. Las fechas de listas siguen excluidas en los modos por año. Sin datos suficientes, activa Internet o agrega catálogos/etiquetas; no se fabrican coincidencias.

@@ -256,21 +256,29 @@ inline bool matchesFile(const Hit& h, const std::string& name)
     auto f=normal(name), a=normal(h.artist), t=normal(h.title);
     return !a.empty() && !t.empty() && (f==a+t || f==t+a);
 }
+// Tonal filtering is independent of the date filter.
+enum class TonalFilter { any, exact, harmonic };
+inline bool tonalMatches(TonalFilter filter,const std::string& tonic,const std::string& candidate)
+{
+    if(filter==TonalFilter::any)return true;
+    if(tonic.empty()||candidate.empty())return false;
+    return filter==TonalFilter::harmonic?compatible(tonic,candidate):tonic==candidate;
+}
 // Filter and deduplicate only matching candidates. Avoid quadratic scans and
 // repeated normalization of the reference for large imported chart histories.
 template<class Predicate>
 inline std::vector<Hit> recommendFiltered(const std::vector<Hit>& hits, int year, const std::string& tonic,
-                                  double bpm, bool harmonics, const std::string& artist,
+                                  double bpm, TonalFilter tonal, const std::string& artist,
                                   const std::string& title, int yearTolerance, Predicate allowed)
 {
     std::vector<Hit> out;
     const bool anyYear=yearTolerance<0;
-    if ((!anyYear&&year<=0) || tonic.empty()) return out;
+    if ((!anyYear&&(year<1900||year>2100)) || (tonal!=TonalFilter::any&&tonic.empty())) return out;
     const auto current=normal(artist)+"|"+normal(title);
     std::unordered_set<std::string> seen;
     for(const auto& h:hits)
     {
-        if((!anyYear&&(h.year<=0||std::abs(h.year-year)>yearTolerance)) || !(harmonics?compatible(tonic,h.key):tonic==h.key) || !allowed(h)) continue;
+        if((!anyYear&&(h.year<=0||std::abs(h.year-year)>yearTolerance)) || !tonalMatches(tonal,tonic,h.key) || !allowed(h)) continue;
         auto id=normal(h.artist)+"|"+normal(h.title);
         if(id==current || !seen.insert(std::move(id)).second) continue;
         out.push_back(h);
@@ -278,7 +286,7 @@ inline std::vector<Hit> recommendFiltered(const std::vector<Hit>& hits, int year
     auto diff=[bpm](const Hit& h){return bpm>0 && h.bpm>0?std::abs(h.bpm-bpm):999.0;};
     std::stable_sort(out.begin(),out.end(),[&](const Hit& a,const Hit& b){
         if(!anyYear&&std::abs(a.year-year)!=std::abs(b.year-year)) return std::abs(a.year-year)<std::abs(b.year-year);
-        if((a.key==tonic)!=(b.key==tonic)) return a.key==tonic;
+        if(tonal!=TonalFilter::any&&(a.key==tonic)!=(b.key==tonic)) return a.key==tonic;
         if(a.rank!=b.rank) return a.rank<b.rank;
         return diff(a)<diff(b);
     });
@@ -286,13 +294,29 @@ inline std::vector<Hit> recommendFiltered(const std::vector<Hit>& hits, int year
     return out;
 }
 template<class Predicate>
+inline std::vector<Hit> recommendFiltered(const std::vector<Hit>& hits,int year,const std::string& tonic,
+                                  double bpm,bool harmonics,const std::string& artist,
+                                  const std::string& title,int yearTolerance,Predicate allowed)
+{
+    return recommendFiltered(hits,year,tonic,bpm,harmonics?TonalFilter::harmonic:TonalFilter::exact,
+                             artist,title,yearTolerance,allowed);
+}
+template<class Predicate>
+inline std::vector<Hit> recommendByRelease(const std::vector<Hit>& hits,int year,const std::string& tonic,
+                                  double bpm,TonalFilter tonal,const std::string& artist,
+                                  const std::string& title,int yearTolerance,Predicate allowed)
+{
+    return recommendFiltered(hits,year,tonic,bpm,tonal,artist,title,yearTolerance,[&](const Hit& h){
+        return allowed(h)&&(yearTolerance<0||releaseConfidence(h)>0);
+    });
+}
+template<class Predicate>
 inline std::vector<Hit> recommendByRelease(const std::vector<Hit>& hits,int year,const std::string& tonic,
                                   double bpm,bool harmonics,const std::string& artist,
                                   const std::string& title,int yearTolerance,Predicate allowed)
 {
-    return recommendFiltered(hits,year,tonic,bpm,harmonics,artist,title,yearTolerance,[&](const Hit& h){
-        return allowed(h)&&(yearTolerance<0||releaseConfidence(h)>0);
-    });
+    return recommendByRelease(hits,year,tonic,bpm,harmonics?TonalFilter::harmonic:TonalFilter::exact,
+                              artist,title,yearTolerance,allowed);
 }
 inline std::vector<Hit> recommend(const std::vector<Hit>& hits, int year, const std::string& tonic,
                                   double bpm, bool harmonics, const std::string& artist,

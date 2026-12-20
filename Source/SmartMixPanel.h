@@ -46,7 +46,7 @@ public:
         }
         enable.setButtonText("Activo"); enable.setToggleState(true,juce::dontSendNotification);
         online.setButtonText("Internet"); online.setToggleState(false,juce::dontSendNotification);
-        for(auto* b:{&import,&refresh,&close,&apply,&loadA,&loadB,&settings,&exact,&wide,&harmonic,&keyOnly,&analyzeLibrary,&rankingsButton})
+        for(auto* b:{&import,&refresh,&close,&apply,&loadA,&loadB,&settings,&exact,&wide,&harmonic,&keyOnly,&yearOnly,&harmonyOnly,&analyzeLibrary,&rankingsButton})
         {
             addAndMakeVisible(b);
             b->setColour(juce::TextButton::buttonColourId,juce::Colour(39,48,64));
@@ -58,11 +58,13 @@ public:
         close.setButtonText("Cerrar"); apply.setButtonText("Buscar");
         loadA.setButtonText("Cargar A"); loadB.setButtonText("Cargar B");
         settings.setButtonText("Ajustes"); exact.setButtonText("Anio + Key");
-        harmonic.setButtonText("Armonica"); wide.setButtonText("Cercanas");
-        keyOnly.setButtonText("Solo Key"); keyOnly.setTooltip("Ignora el anio; tonalidades compatibles y BPM para ordenar.");
+        harmonic.setButtonText("Anio + armonia"); wide.setButtonText("Cercanas (+/-2)");
+        keyOnly.setButtonText("Solo Key"); keyOnly.setTooltip("Solo la misma tonalidad exacta, de cualquier anio.");
+        yearOnly.setButtonText("Solo anio");yearOnly.setTooltip("Mismo anio de estreno informado, sin filtrar por Key. No requiere tonalidad.");
+        harmonyOnly.setButtonText("Solo armonia");harmonyOnly.setTooltip("Tonalidades Camelot compatibles, sin restriccion de anio.");
         rankingsButton.setButtonText("Rankings"); rankingsButton.setTooltip("Abre las listas oficiales o importa CSV de Spotify y Shazam.");
         analyzeLibrary.setButtonText("Analizar Keys de biblioteca"); analyzeLibrary.setTooltip("Estima Key de archivos sin etiqueta; usalo antes de mezclar.");
-        for(auto* b:{&exact,&harmonic,&wide,&keyOnly}) {b->setClickingTogglesState(true);b->setRadioGroupId(971);}
+        for(auto* b:{&exact,&harmonic,&wide,&keyOnly,&yearOnly,&harmonyOnly}) {b->setClickingTogglesState(true);b->setRadioGroupId(971);}
         exact.setToggleState(true,juce::dontSendNotification);
         wide.setTooltip("Amplia a dos anios antes o despues y usa tonalidades compatibles.");
         harmonic.setTooltip("Mismo anio, tonalidades Camelot compatibles.");
@@ -115,7 +117,7 @@ public:
             else selected=lastActive;
             startAnalysis(selected); showReference(); maybeLookupRelease(selected);
         };
-        exact.onClick=harmonic.onClick=wide.onClick=keyOnly.onClick=[this]{search();};
+        exact.onClick=harmonic.onClick=wide.onClick=keyOnly.onClick=yearOnly.onClick=harmonyOnly.onClick=[this]{browseTop.setToggleState(false,juce::dontSendNotification);search();};
         analyzeLibrary.onClick=[this]{if(libraryFiles.size()>0) scanLibraryTags(true);};
         settings.onClick=[this]{settingsOpen=!settingsOpen; resized();};
         apply.onClick=[this]{applyManual();}; year.onReturnKey=[this]{applyManual();}; tonic.onReturnKey=[this]{applyManual();};
@@ -254,11 +256,18 @@ public:
         a.removeFromTop(10); auto current=a.removeFromTop(64).reduced(8,3);
         auto x=current.removeFromTop(30); deckChoice.setBounds(x.removeFromRight(76)); trackName.setBounds(x);
         reference.setBounds(current);
-        a.removeFromTop(9); auto modes=a.removeFromTop(31);
-        int w=(modes.getWidth()-15)/4;
+        a.removeFromTop(9);
+        auto first=a.removeFromTop(31);
+        int w=(first.getWidth()-10)/3;
+        yearOnly.setBounds(first.removeFromLeft(w));first.removeFromLeft(5);
+        keyOnly.setBounds(first.removeFromLeft(w));first.removeFromLeft(5);harmonyOnly.setBounds(first);
+        a.removeFromTop(5); auto modes=a.removeFromTop(31);
         exact.setBounds(modes.removeFromLeft(w));modes.removeFromLeft(5);
-        harmonic.setBounds(modes.removeFromLeft(w));modes.removeFromLeft(5);
-        wide.setBounds(modes.removeFromLeft(w));modes.removeFromLeft(5);keyOnly.setBounds(modes);
+        harmonic.setBounds(modes.removeFromLeft(w));modes.removeFromLeft(5);wide.setBounds(modes);
+        // Always expose the search inputs, even when no reference track is loaded.
+        a.removeFromTop(5);auto f=a.removeFromTop(30);
+        year.setBounds(f.removeFromLeft(88));f.removeFromLeft(5);
+        tonic.setBounds(f.removeFromLeft(128));f.removeFromLeft(5);apply.setBounds(f);
         a.removeFromTop(7); auto sources=a.removeFromTop(29);
         browseTop.setBounds(sources.removeFromRight(90)); sources.removeFromRight(4);
         rankingsButton.setBounds(sources.removeFromRight(100)); sources.removeFromRight(5);sourceFilter.setBounds(sources);
@@ -267,13 +276,10 @@ public:
         enable.setBounds(controls);
         // Manual correction and catalog management are tucked away until requested.
         for(auto* c:{static_cast<juce::Component*>(&refresh),
-                     static_cast<juce::Component*>(&import),static_cast<juce::Component*>(&year),
-                     static_cast<juce::Component*>(&tonic),static_cast<juce::Component*>(&apply),static_cast<juce::Component*>(&analyzeLibrary)})
+                     static_cast<juce::Component*>(&import),static_cast<juce::Component*>(&analyzeLibrary)})
             c->setVisible(settingsOpen);
         if(settingsOpen)
         {
-            auto f=a.removeFromTop(35); year.setBounds(f.removeFromLeft(85));f.removeFromLeft(5);
-            tonic.setBounds(f.removeFromLeft(115));f.removeFromLeft(5);apply.setBounds(f);
             auto m=a.removeFromTop(29);import.setBounds(m.removeFromLeft(m.getWidth()/2-3));m.removeFromLeft(6);refresh.setBounds(m);
             analyzeLibrary.setBounds(a.removeFromTop(29));
         }
@@ -284,7 +290,7 @@ public:
 private:
     juce::Label heading, reference, status, trackName;
     juce::ToggleButton enable,online,browseTop;
-    juce::TextButton import,refresh,close,apply,loadA,loadB,settings,exact,harmonic,wide,keyOnly,analyzeLibrary,rankingsButton;
+    juce::TextButton import,refresh,close,apply,loadA,loadB,settings,exact,harmonic,wide,keyOnly,yearOnly,harmonyOnly,analyzeLibrary,rankingsButton;
     juce::ComboBox deckChoice,sourceFilter;
     juce::TextEditor year,tonic;
     juce::ListBox list;
@@ -865,18 +871,18 @@ private:
     // lookup and never blocks the visible offline matches. Only exact matches
     // returned by MusicBrainz are persisted; chart dates are not promoted.
     void verifyCandidates(const std::vector<Hit>& catalog,int refYear,const std::string& keyCode,
-                          bool harmonics,int tolerance)
+                          rbsmart::TonalFilter tonal,int tolerance)
     {
         auto& d=decks[selected];
-        if(!enable.getToggleState()||!online.getToggleState()||!d.tagsReady||refYear<1900||
-           keyCode.empty()||tolerance<0||!(d.lookupDone||d.yearOrigin=="MusicBrainz"||
+        if(!enable.getToggleState()||!online.getToggleState()||(!d.tagsReady&&d.manualYear.isEmpty())||refYear<1900||
+           (tonal!=rbsmart::TonalFilter::any&&keyCode.empty())||tolerance<0||!(d.lookupDone||d.yearOrigin=="MusicBrainz"||
                 d.yearOrigin=="original etiqueta"||d.manualYear.isNotEmpty()))
         {
             if(!verificationFingerprint.empty()){verificationFingerprint.clear();++(*verificationToken);}
             return;
         }
         const auto fingerprint=std::to_string(selected)+"|"+std::to_string(d.serial)+"|"+std::to_string(refYear)+"|"+
-            keyCode+"|"+std::to_string(tolerance)+"|"+std::to_string(harmonics)+"|"+std::to_string(sourceFilter.getSelectedId());
+            (tonal==rbsmart::TonalFilter::any?std::string{}:keyCode)+"|"+std::to_string(tolerance)+"|"+std::to_string(static_cast<int>(tonal))+"|"+std::to_string(sourceFilter.getSelectedId());
         if(fingerprint==verificationFingerprint)return;
         verificationFingerprint=fingerprint;
         const int verification=++(*verificationToken);
@@ -885,7 +891,7 @@ private:
         for(const auto& h:catalog)
         {
             if(!matchesSource(h)||h.source.empty()||h.yearKind=="musicbrainz"||h.year<=0||
-                !(harmonics?rbsmart::compatible(keyCode,h.key):keyCode==h.key)) continue;
+                !rbsmart::tonalMatches(tonal,keyCode,h.key)) continue;
             // Most hits chart shortly after release. Never assume these years
             // are the same; the window is solely a lookup-priority heuristic.
             if(h.year<refYear-tolerance||h.year>refYear+tolerance+(h.yearKind=="chart"?1:0))continue;
@@ -1104,8 +1110,9 @@ private:
     void applyManual()
     {
         auto& d=decks[selected]; auto v=year.getText().getIntValue();
-        d.manualYear=v>=1900&&v<=2100?juce::String(v):juce::String{};
-        d.manualKey=js(rbsmart::key(tonic.getText().toStdString()));
+        if(!keyOnly.getToggleState()&&!harmonyOnly.getToggleState())d.manualYear=v>=1900&&v<=2100?juce::String(v):juce::String{};
+        if(!yearOnly.getToggleState())d.manualKey=js(rbsmart::key(tonic.getText().toStdString()));
+        browseTop.setToggleState(false,juce::dontSendNotification);
         showReference();
     }
     void showReference()
@@ -1138,7 +1145,7 @@ private:
         if(d.manualKey.isNotEmpty()) {k=d.manualKey;keySource="manual";}
         auto code=js(rbsmart::key(k.toStdString()));
         year.setText(y,false);tonic.setText(code,false);
-        juce::String name=d.title.isNotEmpty()?d.title:(d.file.existsAsFile()?d.file.getFileNameWithoutExtension():"Carga una cancion");
+        juce::String name=d.title.isNotEmpty()?d.title:(d.file.existsAsFile()?d.file.getFileNameWithoutExtension():"Busqueda manual / Carga una cancion");
         if(d.artist.isNotEmpty()) name=d.artist+" | "+name;
         trackName.setText(name,juce::dontSendNotification);
         reference.setText(juce::String(selected==0?"A":"B")+" | "+(y.isNotEmpty()?y+" "+yearSource:"Anio ?")
@@ -1192,22 +1199,28 @@ private:
             if(auto* h=identify(d)){artist=h->artist;title=h->title;}
             const auto tonicKey=rbsmart::key(tonic.getText().toStdString());
             const int refYear=year.getText().getIntValue();
-            const bool harmonics=harmonic.getToggleState()||wide.getToggleState()||keyOnly.getToggleState();
-            const int tolerance=keyOnly.getToggleState()?-1:(wide.getToggleState()?2:0);
+            const auto tonal=yearOnly.getToggleState()?rbsmart::TonalFilter::any:
+                ((harmonic.getToggleState()||wide.getToggleState()||harmonyOnly.getToggleState())?rbsmart::TonalFilter::harmonic:rbsmart::TonalFilter::exact);
+            const int tolerance=(keyOnly.getToggleState()||harmonyOnly.getToggleState())?-1:(wide.getToggleState()?2:0);
             const auto allowed=[&](const Hit& h){
                 return matchesSource(h)&&(currentPath.empty()||h.path!=currentPath);
             };
-            results=rbsmart::recommendByRelease(catalog,refYear,tonicKey,d.bpm,harmonics,artist,title,tolerance,allowed);
+            results=rbsmart::recommendByRelease(catalog,refYear,tonicKey,d.bpm,tonal,artist,title,tolerance,allowed);
             for(const auto& h:results)resolvedFiles.push_back(resolve(h));
-            if(tonicKey.empty())
-                status.setText(d.pending?"Buscando Key...":"Completa Key en Ajustes.",juce::dontSendNotification);
+            if(tonal!=rbsmart::TonalFilter::any&&tonicKey.empty())
+                status.setText(d.pending?"Buscando Key...":"Completa Key y pulsa Buscar.",juce::dontSendNotification);
             else if(tolerance>=0&&refYear<1900)
-                status.setText("Falta anio de estreno. Activa Internet o corrige en Ajustes.",juce::dontSendNotification);
+                status.setText("Falta anio de estreno. Activa Internet o escribe el anio.",juce::dontSendNotification);
             else if(results.empty()&&!std::any_of(catalog.begin(),catalog.end(),allowed))
                 status.setText("Sin datos de esta fuente. Importa un ranking o selecciona Todas.",juce::dontSendNotification);
-            else if(results.empty()) status.setText(libraryScanning?"Indexando biblioteca...":(tolerance>=0?"Sin estrenos de ese anio/Key. Internet puede completar fechas.":"Sin coincidencias de Key en esta fuente."),juce::dontSendNotification);
-            else status.setText(juce::String(static_cast<int>(results.size()))+" sugerencias | "+(keyOnly.getToggleState()?juce::String("Sin filtro de anio"):(wide.getToggleState()?juce::String("Estreno +/- 2 de ")+juce::String(refYear):juce::String("Estreno ")+juce::String(refYear))),juce::dontSendNotification);
-            verifyCandidates(catalog,refYear,tonicKey,harmonics,tolerance);
+            else if(results.empty()) status.setText(libraryScanning?"Indexando biblioteca...":(tolerance>=0?(tonal==rbsmart::TonalFilter::any?"Sin estrenos de ese anio. Internet puede completar fechas.":"Sin estrenos de ese anio/Key. Internet puede completar fechas."):"Sin coincidencias de Key en esta fuente."),juce::dontSendNotification);
+            else
+            {
+                juce::String description=tolerance<0?juce::String("Cualquier anio"):(tolerance>0?juce::String("Estreno +/-2 de ")+juce::String(refYear):juce::String("Estreno ")+juce::String(refYear));
+                description+=tonal==rbsmart::TonalFilter::any?" | Cualquier Key":(tonal==rbsmart::TonalFilter::harmonic?" | Armonia":" | Key exacta");
+                status.setText(juce::String(static_cast<int>(results.size()))+" sugerencias | "+description,juce::dontSendNotification);
+            }
+            verifyCandidates(catalog,refYear,tonicKey,tonal,tolerance);
         }
         else {if(!verificationFingerprint.empty()){verificationFingerprint.clear();++(*verificationToken);} status.setText("Asistente desactivado.",juce::dontSendNotification);}
         list.updateContent();list.deselectAllRows();
