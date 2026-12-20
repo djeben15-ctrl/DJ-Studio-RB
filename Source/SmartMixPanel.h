@@ -52,7 +52,7 @@ public:
         }
         enable.setButtonText("Activo"); enable.setToggleState(true,juce::dontSendNotification);
         online.setButtonText("Internet"); online.setToggleState(false,juce::dontSendNotification);
-        for(auto* b:{&import,&refresh,&close,&apply,&loadA,&loadB,&settings,&exact,&wide,&harmonic,&keyOnly,&yearOnly,&harmonyOnly,&analyzeLibrary,&rankingsButton,&setPlanner,&backFilters,&pauseLibrary})
+        for(auto* b:{&import,&refresh,&close,&apply,&loadA,&loadB,&settings,&exact,&wide,&harmonic,&keyOnly,&yearOnly,&harmonyOnly,&analyzeLibrary,&rankingsButton,&setPlanner,&backFilters,&pauseLibrary,&csvButton})
         {
             addAndMakeVisible(b);
             b->setColour(juce::TextButton::buttonColourId,juce::Colour(39,48,64));
@@ -72,6 +72,8 @@ public:
         analyzeLibrary.setButtonText("Completar BPM / Key"); analyzeLibrary.setTooltip("Analiza solo las pistas nuevas o pendientes, sin repetir las guardadas.");
         pauseLibrary.setButtonText("Completar analisis");pauseLibrary.setEnabled(false);
         pauseLibrary.setTooltip("Pausa el analisis de carpeta al terminar el archivo actual. Las recomendaciones guardadas siguen disponibles.");
+        csvButton.setButtonText("CSV");csvButton.setTooltip("Ver o exportar el analisis guardado en CSV, sin volver a analizar.");
+        csvButton.onClick=[this]{showLibraryCsvMenu();};
         for(auto* b:{&exact,&harmonic,&wide,&keyOnly,&yearOnly,&harmonyOnly}) {b->setClickingTogglesState(true);b->setRadioGroupId(971);}
         exact.setToggleState(true,juce::dontSendNotification);
         wide.setTooltip("Amplia a dos anios antes o despues y usa tonalidades compatibles.");
@@ -315,7 +317,7 @@ public:
             auto m=a.removeFromTop(29);import.setBounds(m.removeFromLeft(m.getWidth()/2-3));m.removeFromLeft(6);refresh.setBounds(m);
             analyzeLibrary.setBounds(a.removeFromTop(29));
         }
-        a.removeFromTop(3);auto progress=a.removeFromTop(25);pauseLibrary.setBounds(progress.removeFromRight(122));progress.removeFromRight(5);libraryProgress.setBounds(progress);
+        a.removeFromTop(3);auto progress=a.removeFromTop(25);csvButton.setBounds(progress.removeFromRight(52));progress.removeFromRight(5);pauseLibrary.setBounds(progress.removeFromRight(122));progress.removeFromRight(5);libraryProgress.setBounds(progress);
         a.removeFromTop(3);
         auto bottom=a.removeFromBottom(35); loadA.setBounds(bottom.removeFromLeft(bottom.getWidth()/2-3));bottom.removeFromLeft(6);loadB.setBounds(bottom);
         status.setBounds(a.removeFromBottom(34)); a.removeFromBottom(5);list.setBounds(a);
@@ -323,12 +325,12 @@ public:
 private:
     juce::Label heading, reference, status, trackName, libraryProgress;
     juce::ToggleButton enable,online,browseTop,alternatives;
-    juce::TextButton import,refresh,close,apply,loadA,loadB,settings,exact,harmonic,wide,keyOnly,yearOnly,harmonyOnly,analyzeLibrary,rankingsButton,setPlanner,backFilters,pauseLibrary;
+    juce::TextButton import,refresh,close,apply,loadA,loadB,settings,exact,harmonic,wide,keyOnly,yearOnly,harmonyOnly,analyzeLibrary,rankingsButton,setPlanner,backFilters,pauseLibrary,csvButton;
     juce::ComboBox deckChoice,sourceFilter;
     juce::TextEditor year,tonic,genreInput;
     juce::ListBox list;
     juce::ThreadPool analysisPool{1},tempoPool{1},networkPool{1},downloadPool{1},libraryPool{1},catalogPool{1};
-    std::unique_ptr<juce::FileChooser> chooser;
+    std::unique_ptr<juce::FileChooser> chooser,csvChooser;
     std::vector<Hit> localHits,onlineHits,bundledHits,datedHits,libraryTracks,rankingHits,results,combinedCatalog;
     bool catalogDirty=true,catalogBuilding=false;
     int catalogEpoch=0;
@@ -1137,6 +1139,67 @@ private:
                 }
             });
         }));
+    }
+    void showLibraryCsvMenu()
+    {
+        const auto saved=cache("library-index.csv");
+        juce::PopupMenu menu;
+        menu.addSectionHeader("Analisis guardado automaticamente");
+        const bool hasCsv=saved.existsAsFile();
+        menu.addItem(1,"Ver CSV guardado en Finder",hasCsv);
+        menu.addItem(2,"Guardar copia CSV...",hasCsv);
+        if(!hasCsv)menu.addSectionHeader("Analiza una carpeta para generar el CSV");
+        else if(libraryScanning)menu.addSectionHeader("Copia del ultimo avance guardado");
+        juce::Component::SafePointer<SmartMixPanel> safe(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&csvButton),[safe,saved](int id){
+            if(auto* self=safe.getComponent())
+            {
+                if(id==1&&saved.existsAsFile())saved.revealToUser();
+                else if(id==2)self->exportLibraryCsv();
+            }
+        });
+    }
+    void exportLibraryCsv()
+    {
+        const auto initial=juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+            .getChildFile("RB-Smart-Mix-Biblioteca.csv");
+        csvChooser=std::make_unique<juce::FileChooser>("Guardar copia del analisis CSV",initial,"*.csv");
+        juce::Component::SafePointer<SmartMixPanel> safe(this);
+        csvChooser->launchAsync(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|
+            juce::FileBrowserComponent::warnAboutOverwriting,[safe](const juce::FileChooser& fc){
+                const auto dest=fc.getResult();
+                if(auto* self=safe.getComponent())
+                {
+                    if(dest==juce::File{})return;
+                    if(!dest.hasFileExtension("csv"))
+                    {
+                        self->status.setText("Elige un nombre terminado en .csv",juce::dontSendNotification);
+                        return;
+                    }
+                    const auto source=cache("library-index.csv");
+                    if(dest==source)
+                    {
+                        self->status.setText("CSV ya guardado en esa ubicacion.",juce::dontSendNotification);
+                        return;
+                    }
+                    self->status.setText("Guardando copia CSV...",juce::dontSendNotification);
+                    // Copy the persisted checkpoint, not the music files; do not
+                    // serialize on the GUI thread or restart any audio analysis.
+                    self->catalogPool.addJob(std::function<void()>([safe,source,dest]{
+                        juce::TemporaryFile temp(dest);
+                        const bool ok=source.existsAsFile()&&source.copyFileTo(temp.getFile())&&
+                            temp.overwriteTargetFileWithTemporary();
+                        juce::MessageManager::callAsync([safe,dest,ok]{
+                            if(auto* panel=safe.getComponent())
+                            {
+                                panel->status.setText(ok?"CSV guardado: "+dest.getFileName():
+                                    juce::String("No se pudo guardar la copia CSV."),juce::dontSendNotification);
+                                if(ok)dest.revealToUser();
+                            }
+                        });
+                    }));
+                }
+            });
     }
     void showRankingsMenu()
     {
