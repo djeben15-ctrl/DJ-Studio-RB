@@ -1,4 +1,5 @@
 #include "LiveGenreCore.h"
+#include "NextTrackCore.h"
 #include <cassert>
 #include <iostream>
 #include <fstream>
@@ -200,6 +201,45 @@ int main(int argc,char** argv){
  restored.resize(1);liteIndex.rebuild(restored);
  assert(liteIndex.adaptive(restored,playing,[](const Hit&){return true;}).hits.empty());
  std::cout<<"V2.0: 33,620 cached paths; BPM/Key/revision round trip; no-genre search "<<liteMillis<<" ms; snapshot replacement passed\n";
+ // V2.2 strict next-track recommendations and learned transitions.
+ Hit playingDj;playingDj.artist="DJ Original";playingDj.title="Impact";playingDj.path="/disk/reggaeton/impact.mp3";
+ playingDj.genre="reggaeton";playingDj.key="1A";playingDj.bpm=100;playingDj.year=2007;playingDj.yearKind="release";playingDj.rank=999999;
+ auto candidate=[&](std::string name,std::string keyCode,double bpm,std::string genre) {
+     Hit h=playingDj;h.artist=name;h.title=name+" song";h.path="/disk/reggaeton/"+name+".mp3";h.key=keyCode;h.bpm=bpm;h.genre=genre;return h;
+ };
+ auto closeDj=candidate("A", "1A",101,"reggaeton"),learnedDj=candidate("B","1A",101,"reggaeton");
+ auto harmonicDj=candidate("C","2A",103,"reggaeton"),badTempo=candidate("Fast","1A",130,"reggaeton");
+ auto badKey=candidate("Wrong","5B",100,"reggaeton"),unrelatedDj=candidate("Rock","1A",100,"rock");
+ auto partialDj=candidate("Partial","",101,"reggaeton"),relatedDj=candidate("Family","1A",100,"dembow");
+ auto unknownDj=candidate("Unknown","1A",102,""),remoteDj=candidate("Remote","1A",100,"reggaeton");remoteDj.path.clear();
+ auto offDisk=candidate("Offline","1A",100,"reggaeton");offDisk.path="/other/outside.mp3";
+ std::vector<Hit> ordered{playingDj,closeDj,learnedDj,harmonicDj,badTempo,badKey,unrelatedDj,partialDj,relatedDj,unknownDj,remoteDj,offDisk};
+ LiveGenreIndex nextIndex;nextIndex.rebuild(ordered);NextTrackModel model;
+ const auto allowedDisk=[](const Hit& h){return h.path.rfind("/disk/",0)==0;};
+ auto strict=nextTracks(ordered,nextIndex,playingDj,model,allowedDisk);
+ assert(strict.size()==5&&strict[0].index==1&&strict[1].index==2&&strict[2].index==3);
+ assert(strict[3].fit==NextFit::partial&&strict[4].fit==NextFit::unknownGenre);
+ for(auto& x:strict)assert(x.index!=4&&x.index!=5&&x.index!=6&&x.index!=8&&x.index!=10&&x.index!=11);
+ auto expanded=nextTracks(ordered,nextIndex,playingDj,model,allowedDisk,true);
+ assert(expanded.size()==6&&expanded[4].fit==NextFit::related);
+ assert(nextTracks(ordered,nextIndex,playingDj,model,allowedDisk,false,"B").size()==1);
+ auto seedNoAudio=playingDj;seedNoAudio.key.clear();seedNoAudio.bpm=0;
+ assert(nextTracks(ordered,nextIndex,seedNoAudio,model,allowedDisk).empty());
+ assert(!model.observe(playingDj));assert(model.observe(learnedDj));
+ auto noRepeat=nextTracks(ordered,nextIndex,playingDj,model,allowedDisk);
+ assert(std::none_of(noRepeat.begin(),noRepeat.end(),[](const NextChoice& x){return x.index==2;}));
+ NextTrackModel restoredModel;restoredModel.restore(model.serialize());
+ assert(restoredModel.bonus("djoriginal","b")>0);
+ auto personalized=nextTracks(ordered,nextIndex,playingDj,restoredModel,allowedDisk);
+ assert(personalized.front().index==2&&personalized.front().learned>0);
+ // Same BPM alone is insufficient for a known incompatible key or genre.
+ assert(std::none_of(personalized.begin(),personalized.end(),[](const NextChoice& x){return x.index==5||x.index==6;}));
+ LiveGenreIndex realSizeIndex;realSizeIndex.rebuild(offline);
+ auto realSeed=offline[0];realSeed.genre="";realSeed.key="2A";realSeed.bpm=100;
+ const auto startNext=std::chrono::steady_clock::now();
+ auto realMatches=nextTracks(offline,realSizeIndex,realSeed,NextTrackModel{},[](const Hit&){return true;});
+ assert(realMatches.size()==100);
+ std::cout<<"V2.2 strict disk, tempo, harmonic, genre, recent-track and learning tests; 33,620 tracks: "<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-startNext).count()<<" ms\\n";
  if(argc>1){
      std::ifstream f(argv[1]);std::ostringstream stream;stream<<f.rdbuf();
      auto bundled=parseCatalog(stream.str(),true);

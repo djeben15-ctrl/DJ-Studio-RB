@@ -303,7 +303,7 @@ private:
         if(connectedPlaying[0]!=connectedPlaying[1])active=connectedPlaying[0]?0:1;
         else if(connectedPlaying[0]&&connectedPlaying[1])active=newlyPlaying>=0?newlyPlaying:(playbackDeck>=0?playbackDeck:lastActiveDeck);
         const int previous=playbackDeck;playbackDeck=active;playbackSeen=juce::Time::getMillisecondCounter();
-        if(active>=0&&active!=previous)panel.deckActivated(active);
+        if(active>=0&&active!=previous)panel.deckActivated(active,true);
         if(active>=0)connection.setText("Conectado | DECK "+juce::String(active==0?"A":"B")+" PLAYING",juce::dontSendNotification);
     }
     void applyLegacy(const rblegacy::Snapshot& snapshot)
@@ -354,7 +354,7 @@ private:
         if (active>=0 && found[active])
         {
             // A new track in the other deck must not steal the playing reference.
-            if (changed>=0 || legacyActive!=active) panel.deckActivated(active);
+            if (changed>=0 || legacyActive!=active || newPlaying>=0) panel.deckActivated(active,legacyPlaying[active]);
             legacyActive=active;
             connection.setText("Pantalla | DECK "+juce::String(active==0?"A":"B")
                 +(legacyPlaying[active]?" PLAYING":" cargado"), juce::dontSendNotification);
@@ -401,7 +401,7 @@ private:
                     metadata.set("initialkey", message.getProperty("initialkey", {}).toString());
                     metadata.set("genre", message.getProperty("genre", {}).toString());
                     panel.trackLoadedFromFile(deck, file, bpm, metadata);
-                    if(actualPlaybackDeck()>=0)panel.deckActivated(actualPlaybackDeck());
+                    if(actualPlaybackDeck()>=0)panel.deckActivated(actualPlaybackDeck(),true);
                     connection.setText("Conectado | DECK " + juce::String(deck == 0 ? "A" : "B"),
                                        juce::dontSendNotification);
                 }
@@ -414,7 +414,7 @@ private:
                 if (lastActiveDeck != deck)
                 {
                     lastActiveDeck = deck;
-                    panel.deckActivated(deck);
+                    panel.deckActivated(deck,actualPlaybackDeck()>=0);
                 }
             }
         }
@@ -492,7 +492,7 @@ class LiveAssistApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "RB Smart Mix Universal"; }
-    const juce::String getApplicationVersion() override { return "2.1.0"; }
+    const juce::String getApplicationVersion() override { return "2.2.0"; }
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
 
