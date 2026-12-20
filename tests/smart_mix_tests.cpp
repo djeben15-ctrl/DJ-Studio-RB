@@ -1,4 +1,4 @@
-#include "SmartMixCore.h"
+#include "SmartSetCore.h"
 #include <cassert>
 #include <iostream>
 #include <fstream>
@@ -82,6 +82,33 @@ int main(int argc,char** argv){
  assert(recommendByRelease(options,0,"8A",0,TonalFilter::exact,"","",-1,allow).size()==2);
  assert(recommendByRelease(options,2005,"8A",0,TonalFilter::harmonic,"","",0,allow).empty());
  assert(recommendByRelease(options,0,"",0,TonalFilter::any,"","",0,allow).empty());
+ // Set planning: strictly respect release years, local availability and both
+ // sides of a bridge, deduplicate source rows, never repeat a song/file.
+ Hit seed;seed.artist="Start";seed.title="Opening";seed.key="8A";seed.bpm=95;seed.genre="Reggaeton";seed.year=2018;seed.yearKind="release";seed.path="/music/start.mp3";seed.rank=5;
+ Hit middle=seed;middle.artist="Bridge";middle.title="Middle";middle.key="9A";middle.bpm=100;middle.path="/music/middle.mp3";middle.rank=50;
+ Hit destination=seed;destination.artist="Target";destination.title="Destination";destination.key="10A";destination.bpm=105;destination.path="/music/end.mp3";destination.rank=1;
+ Hit unknown=destination;unknown.artist="Unknown";unknown.title="Unknown";unknown.key="";unknown.bpm=0;unknown.path="";unknown.yearKind="chart";
+ Hit wrongYear=middle;wrongYear.artist="Wrong";wrongYear.title="Year";wrongYear.year=2020;wrongYear.path="/music/wrong.mp3";
+ Hit copy=middle;copy.rank=2;copy.source="Spotify";copy.path="";
+ auto pool=setPool({seed,middle,destination,unknown,wrongYear,copy});
+ assert(pool.size()==5);
+ SetOptions settings;settings.firstYear=2018;settings.lastYear=2018;settings.genre="reggaeton";settings.maxBpmGap=6;
+ std::vector<Hit> sequence{seed};
+ auto recommendations=setSuggestions(pool,sequence,settings);
+ assert(recommendations.size()==1&&pool[recommendations.front()].hit.title=="Middle");
+ const auto bridgeIndex=findBridge(pool,sequence,destination,settings);
+ assert(bridgeIndex<pool.size()&&pool[bridgeIndex].hit.title=="Middle");
+ assert(!transition(seed,destination).smooth(6)&&transition(seed,middle).smooth(6)&&transition(middle,destination).smooth(6));
+ auto change=destination;change.genre="Dembow";assert(transition(middle,change).genreChange);
+ assert(targetTracks(60,2.5)==24);
+ completeSet(pool,sequence,settings,24);
+ assert(sequence.size()==3&&sequence[1].title=="Middle"&&sequence[2].title=="Destination");
+ assert(setSuggestions(pool,sequence,settings).empty());
+ settings.strict=false;settings.localOnly=false;settings.firstYear=settings.lastYear=0;settings.genre="";
+ auto flexible=setSuggestions(pool,{seed},settings);
+ assert(flexible.size()==4);
+ assert(!transition(seed,unknown).smooth(6));
+ std::cout<<"Set planner: year, library, dedup, transitions, bridge and target tests passed\n";
  if(argc>1){
      std::ifstream f(argv[1]);std::ostringstream stream;stream<<f.rdbuf();
      auto bundled=parseCatalog(stream.str(),true);

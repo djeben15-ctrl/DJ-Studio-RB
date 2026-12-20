@@ -186,7 +186,7 @@ inline std::vector<Hit> parseRanking(const std::string& content,const std::strin
     if(source!="Spotify"&&source!="Shazam")return {};
     auto data=csv(content);
     if(data.empty())return {};
-    int rank=-1,artist=-1,title=-1,keyCol=-1,bpm=-1,date=-1,release=-1;size_t first=0;
+    int rank=-1,artist=-1,title=-1,keyCol=-1,bpm=-1,date=-1,release=-1,genreCol=-1;size_t first=0;
     for(;first<data.size()&&first<8;++first)
     {
         auto h=data[first];
@@ -201,6 +201,7 @@ inline std::vector<Hit> parseRanking(const std::string& content,const std::strin
         title=find({"trackname","songname","title","tracktitle","track","song","titulo","cancion"});
         keyCol=find({"key","tonality","camelot","musicalkey"});
         bpm=find({"bpm","tempo"});
+        genreCol=find({"genre","genres","genero","style"});
         date=find({"chartdate","chartperiod","date","chartyear","yearofchart"});
         release=find({"originalreleaseyear","originalreleasedate","releasedyear","releaseyear","releasedate","yearofrelease"});
         if(rank>=0&&artist>=0&&title>=0)break;
@@ -223,7 +224,7 @@ inline std::vector<Hit> parseRanking(const std::string& content,const std::strin
         h.year=y>0?y:knownYear(dateText);
         if(h.year==0&&!h.period.empty())h.year=knownYear(h.period);
         h.chartYear=knownYear(dateText);if(h.chartYear==0&&!h.period.empty())h.chartYear=knownYear(h.period);
-        h.key=key(get(keyCol));h.bpm=std::atof(get(bpm).c_str());
+        h.key=key(get(keyCol));h.bpm=std::atof(get(bpm).c_str());h.genre=get(genreCol);
         if(h.bpm<40||h.bpm>300)h.bpm=0;
         out.push_back(std::move(h));
     }
@@ -246,6 +247,7 @@ inline void enrichRanking(Hit& ranking,const Hit& known)
 {
     if(normal(ranking.artist)!=normal(known.artist)||normal(ranking.title)!=normal(known.title))return;
     if(ranking.key.empty())ranking.key=known.key;
+    if(ranking.genre.empty())ranking.genre=known.genre;
     if(ranking.bpm<=0)ranking.bpm=known.bpm;
     if(ranking.path.empty()&&!known.path.empty())ranking.path=known.path;
     if(releaseConfidence(known)>releaseConfidence(ranking))

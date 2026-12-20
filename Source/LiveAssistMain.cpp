@@ -449,7 +449,7 @@ class LiveAssistApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "RB Smart Mix Universal"; }
-    const juce::String getApplicationVersion() override { return "1.6.0"; }
+    const juce::String getApplicationVersion() override { return "1.7.0"; }
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
 

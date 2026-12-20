@@ -1,5 +1,6 @@
 #pragma once
 #include "SmartMixCore.h"
+#include "SmartSetPanel.h"
 #ifdef RB_SMART_MIX_BUNDLED
 #include "RBHitsData.h"
 #endif
@@ -22,7 +23,7 @@ class SmartMixPanel final : public juce::Component, private juce::ListBoxModel
         juce::File file;
         std::shared_ptr<Audio> audio;
         double rate=0, bpm=0;
-        juce::String artist, title, year, key, keyOrigin, yearOrigin, manualYear, manualKey;
+        juce::String artist, title, genre, year, key, keyOrigin, yearOrigin, manualYear, manualKey;
         int serial=0;
         bool pending=false, analysed=false, lookupDone=false, tagsReady=false;
     };
@@ -46,7 +47,7 @@ public:
         }
         enable.setButtonText("Activo"); enable.setToggleState(true,juce::dontSendNotification);
         online.setButtonText("Internet"); online.setToggleState(false,juce::dontSendNotification);
-        for(auto* b:{&import,&refresh,&close,&apply,&loadA,&loadB,&settings,&exact,&wide,&harmonic,&keyOnly,&yearOnly,&harmonyOnly,&analyzeLibrary,&rankingsButton})
+        for(auto* b:{&import,&refresh,&close,&apply,&loadA,&loadB,&settings,&exact,&wide,&harmonic,&keyOnly,&yearOnly,&harmonyOnly,&analyzeLibrary,&rankingsButton,&setPlanner})
         {
             addAndMakeVisible(b);
             b->setColour(juce::TextButton::buttonColourId,juce::Colour(39,48,64));
@@ -63,7 +64,7 @@ public:
         yearOnly.setButtonText("Solo anio");yearOnly.setTooltip("Mismo anio de estreno informado, sin filtrar por Key. No requiere tonalidad.");
         harmonyOnly.setButtonText("Solo armonia");harmonyOnly.setTooltip("Tonalidades Camelot compatibles, sin restriccion de anio.");
         rankingsButton.setButtonText("Rankings"); rankingsButton.setTooltip("Abre las listas oficiales o importa CSV de Spotify y Shazam.");
-        analyzeLibrary.setButtonText("Analizar Keys de biblioteca"); analyzeLibrary.setTooltip("Estima Key de archivos sin etiqueta; usalo antes de mezclar.");
+        analyzeLibrary.setButtonText("Analizar Key / BPM biblioteca"); analyzeLibrary.setTooltip("Estima Key y BPM de archivos sin etiqueta; puede tardar, usalo antes de mezclar.");
         for(auto* b:{&exact,&harmonic,&wide,&keyOnly,&yearOnly,&harmonyOnly}) {b->setClickingTogglesState(true);b->setRadioGroupId(971);}
         exact.setToggleState(true,juce::dontSendNotification);
         wide.setTooltip("Amplia a dos anios antes o despues y usa tonalidades compatibles.");
@@ -74,6 +75,8 @@ public:
         addAndMakeVisible(browseTop); browseTop.setButtonText("Ver Top"); browseTop.setTooltip("Muestra rankings sin filtro de anio ni tonalidad; no son recomendaciones armonicas.");
         browseTop.setColour(juce::ToggleButton::textColourId,juce::Colour(205,218,230));browseTop.onClick=[this]{search();};
         rankingsButton.onClick=[this]{showRankingsMenu();};
+        setPlanner.setButtonText("SET INTELIGENTE");setPlanner.setTooltip("Organiza un set por BPM, Key, anio y genero.");
+        setPlanner.onClick=[this]{openSetPlanner();};
         addAndMakeVisible(deckChoice); deckChoice.addItem("AUTO",1); deckChoice.addItem("A",2); deckChoice.addItem("B",3);
         deckChoice.setSelectedId(1,juce::dontSendNotification);
         for(auto* e:{&year,&tonic})
@@ -150,7 +153,7 @@ public:
                      double rate,double bpm,const juce::StringPairArray& metadata)
     {
         auto& d=decks[deck]; ++d.serial; d.file=file;d.audio=std::move(audio);d.rate=rate;d.bpm=bpm;
-        d.artist=metadata.getValue("artist",{}); d.title=metadata.getValue("title",{});
+        d.artist=metadata.getValue("artist",{}); d.title=metadata.getValue("title",{});d.genre=metadata.getValue("genre",{});
         d.year=metadata.getValue("date",metadata.getValue("year",{})).substring(0,4);
         d.yearOrigin=d.year.isNotEmpty()?"etiqueta":"";
         d.key=metadata.getValue("initialkey",metadata.getValue("key",{}));
@@ -179,7 +182,7 @@ public:
         d.audio.reset();
         d.rate = 0.0;
         d.bpm = bpm;
-        d.artist = metadata.getValue("artist", {});
+        d.artist = metadata.getValue("artist", {});d.genre=metadata.getValue("genre",{});
         d.title = metadata.getValue("title", file.getFileNameWithoutExtension());
         if (d.title.isEmpty()) d.title = file.getFileNameWithoutExtension();
         d.year = metadata.getValue("date", metadata.getValue("year", {})).substring(0, 4);
@@ -273,7 +276,7 @@ public:
         rankingsButton.setBounds(sources.removeFromRight(100)); sources.removeFromRight(5);sourceFilter.setBounds(sources);
         a.removeFromTop(5); auto controls=a.removeFromTop(29);
         settings.setBounds(controls.removeFromRight(88));close.setBounds(controls.removeFromRight(78));
-        enable.setBounds(controls);
+        setPlanner.setBounds(controls.removeFromRight(135));enable.setBounds(controls);
         // Manual correction and catalog management are tucked away until requested.
         for(auto* c:{static_cast<juce::Component*>(&refresh),
                      static_cast<juce::Component*>(&import),static_cast<juce::Component*>(&analyzeLibrary)})
@@ -290,7 +293,7 @@ public:
 private:
     juce::Label heading, reference, status, trackName;
     juce::ToggleButton enable,online,browseTop;
-    juce::TextButton import,refresh,close,apply,loadA,loadB,settings,exact,harmonic,wide,keyOnly,yearOnly,harmonyOnly,analyzeLibrary,rankingsButton;
+    juce::TextButton import,refresh,close,apply,loadA,loadB,settings,exact,harmonic,wide,keyOnly,yearOnly,harmonyOnly,analyzeLibrary,rankingsButton,setPlanner;
     juce::ComboBox deckChoice,sourceFilter;
     juce::TextEditor year,tonic;
     juce::ListBox list;
@@ -372,6 +375,7 @@ private:
                 }
                 if(std::memcmp(frame,"TPE1",4)==0) d.artist=value;
                 if(std::memcmp(frame,"TIT2",4)==0) d.title=value;
+                if(std::memcmp(frame,"TCON",4)==0) d.genre=value;
                 if((std::memcmp(frame,"TYER",4)==0||std::memcmp(frame,"TDRC",4)==0)&&d.yearOrigin!="original etiqueta") { d.year=value.substring(0,4); d.yearOrigin="etiqueta"; }
                 if(std::memcmp(frame,"TORY",4)==0||std::memcmp(frame,"TDOR",4)==0)
                 { const auto y=rbsmart::knownYear(value.toStdString()); if(y>0){d.year=juce::String(y);d.yearOrigin="original etiqueta";} }
@@ -391,6 +395,7 @@ private:
         auto& m=r->metadataValues;
         auto get=[&](const juce::String& name) {return m.getValue(name,{}).trim();};
         if (d.artist.isEmpty()) d.artist=get("artist");
+        if (d.genre.isEmpty()) d.genre=get("genre");
         if (d.title.isEmpty()||d.title==d.file.getFileNameWithoutExtension())
             if (get("title").isNotEmpty()) d.title=get("title");
         for(const auto* field:{"originaldate","originalyear","original_release_date","original_release_year"})
@@ -434,7 +439,8 @@ private:
                 if(token->load()!=gen) return;
                 if(!f.existsAsFile()) continue;
                 const auto path=f.getFullPathName().toStdString();
-                const auto stamp=(juce::String(f.getLastModificationTime().toMilliseconds())+":"+juce::String(f.getSize())).toStdString();
+                const auto rawStamp=(juce::String(f.getLastModificationTime().toMilliseconds())+":"+juce::String(f.getSize())).toStdString();
+                const auto stamp=rawStamp+":setgenre1";
                 Hit h;
                 auto old=previous.find(path);
                 if(old!=previous.end()&&old->second.revision==stamp) h=old->second;
@@ -449,7 +455,9 @@ private:
                     h.title=d.title.toStdString(); h.year=d.year.getIntValue();
                     if(h.year<1900||h.year>2100)h.year=0;
                     h.key=rbsmart::key(d.key.toStdString()); h.bpm=d.bpm;
-                    h.path=path; h.revision=stamp; h.yearKind=d.yearOrigin=="original etiqueta"?"release":"library"; h.rank=999999;
+                    h.path=path; h.revision=stamp; h.yearKind=d.yearOrigin=="original etiqueta"?"release":"library"; h.rank=999999;h.genre=d.genre.toStdString();
+                    if(old!=previous.end()&&old->second.revision==rawStamp)
+                    {if(h.key.empty())h.key=old->second.key;if(h.bpm<=0)h.bpm=old->second.bpm;}
                 }
                 if(estimate&&h.key.empty())
                 {
@@ -457,6 +465,8 @@ private:
                     h.key=rbsmart::key(estimateKeyFromFile(d).toStdString());
                     juce::Thread::sleep(12);
                 }
+                if(estimate&&!rbsmart::hasBpm(h.bpm))
+                {h.bpm=estimateBpmFromFile(f,[token,gen]{return token->load()!=gen;});juce::Thread::sleep(12);}
                 tracks.push_back(std::move(h));
                 if(++processed%50==0) sendProgress(processed);
                 if(!estimate&&(processed==50||processed%500==0))
@@ -480,7 +490,7 @@ private:
                         auto a=rbsmart::normal(h.artist),t=rbsmart::normal(h.title);
                         if(!a.empty()&&!t.empty()) {self->libraryIndex.emplace(a+t,juce::File(js(h.path)));self->libraryIndex.emplace(t+a,juce::File(js(h.path)));}
                     }
-                    self->analyzeLibrary.setButtonText("Analizar Keys de biblioteca");
+                    self->analyzeLibrary.setButtonText("Analizar Key / BPM biblioteca");
                     self->analyzeLibrary.setEnabled(true);
                     self->showReference();
                 }
@@ -680,7 +690,7 @@ private:
         h.title=(d.title.isEmpty()?d.file.getFileNameWithoutExtension():d.title).toStdString();
         h.year=d.yearOrigin=="etiqueta"||d.yearOrigin=="cache local"||d.yearOrigin=="original etiqueta"?d.year.getIntValue():0;
         if(h.year<1900||h.year>2100)h.year=0;
-        h.key=rbsmart::key(d.key.toStdString());h.bpm=d.bpm;h.yearKind=d.yearOrigin=="original etiqueta"?"release":"library";h.rank=999999;
+        h.key=rbsmart::key(d.key.toStdString());h.bpm=d.bpm;h.genre=d.genre.toStdString();h.yearKind=d.yearOrigin=="original etiqueta"?"release":"library";h.rank=999999;
         if(h.key.empty()&&h.year==0&&h.bpm<=0.0)return;
         if(referenceCache.size()>=512&&referenceCache.find(h.path)==referenceCache.end())referenceCache.erase(referenceCache.begin());
         const auto path=h.path; referenceCache[path]=std::move(h);
@@ -694,7 +704,7 @@ private:
         auto it=referenceCache.find(path);
         const Hit* cached=it!=referenceCache.end()&&it->second.revision==stamp?&it->second:nullptr;
         if(!cached)
-            for(const auto& track:libraryTracks)if(track.path==path&&track.revision==stamp){cached=&track;break;}
+            for(const auto& track:libraryTracks)if(track.path==path&&(track.revision==stamp||track.revision==stamp+":setgenre1")){cached=&track;break;}
         if(!cached)return;
         const auto& h=*cached;
         if(d.artist.isEmpty()&&h.artist!="Artista sin etiqueta")d.artist=js(h.artist);
@@ -702,6 +712,7 @@ private:
         if(d.year.getIntValue()<1900&&h.year>=1900){d.year=juce::String(h.year);d.yearOrigin=h.yearKind=="release"?"original etiqueta":"cache local";}
         if(rbsmart::key(d.key.toStdString()).empty()&&!h.key.empty()){d.key=js(h.key);d.keyOrigin="cache local";}
         if(d.bpm<=0)d.bpm=h.bpm;
+        if(d.genre.isEmpty())d.genre=js(h.genre);
         d.tagsReady=h.yearKind=="release";
     }
     // Update only the stage that completed; do not overwrite a manual correction
@@ -710,7 +721,7 @@ private:
     {
         auto& d=decks[deck];
         if(d.serial!=copy.serial)return;
-        d.artist=copy.artist;d.title=copy.title;d.tagsReady=true;
+        d.artist=copy.artist;d.title=copy.title;d.genre=copy.genre;d.tagsReady=true;
         if(copy.year.getIntValue()>=1900){d.year=copy.year;d.yearOrigin=copy.yearOrigin;}
         if(!rbsmart::key(copy.key.toStdString()).empty()){d.key=copy.key;d.keyOrigin=copy.keyOrigin;}
         if(copy.bpm>0)d.bpm=copy.bpm;
@@ -1168,6 +1179,29 @@ private:
             if(it!=libraryIndex.end()) return it->second;
         }
         return {};
+    }
+    void openSetPlanner()
+    {
+        auto& d=decks[selected];Hit seed;
+        const bool haveSeed=d.file.existsAsFile();
+        if(haveSeed)
+        {
+            if(const auto* known=identify(d))seed=*known;
+            seed.path=d.file.getFullPathName().toStdString();
+            if(seed.artist.empty())seed.artist=d.artist.toStdString();
+            if(seed.title.empty())seed.title=(d.title.isEmpty()?d.file.getFileNameWithoutExtension():d.title).toStdString();
+            if(seed.genre.empty())seed.genre=d.genre.toStdString();
+            if(rbsmart::hasBpm(d.bpm))seed.bpm=d.bpm;
+            auto k=rbsmart::key(tonic.getText().toStdString());if(!k.empty())seed.key=k;
+            auto y=rbsmart::knownYear(year.getText().toStdString());
+            if(y>0){seed.year=y;seed.yearKind="reported";}
+        }
+        auto pool=rbsmart::setPool(searchCatalog());
+        juce::DialogWindow::LaunchOptions options;
+        options.dialogTitle="RB Smart Mix | Set Inteligente";options.dialogBackgroundColour=juce::Colour(17,23,34);
+        options.content.setOwned(new SmartSetPanel(std::move(pool),std::move(seed),haveSeed));
+        options.escapeKeyTriggersCloseButton=true;options.useNativeTitleBar=true;options.resizable=false;options.componentToCentreAround=this;
+        options.launchAsync();
     }
     void search()
     {
