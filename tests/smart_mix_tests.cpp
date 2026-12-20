@@ -1,4 +1,4 @@
-#include "SmartSetCore.h"
+#include "LiveGenreCore.h"
 #include <cassert>
 #include <iostream>
 #include <fstream>
@@ -109,6 +109,44 @@ int main(int argc,char** argv){
  assert(flexible.size()==4);
  assert(!transition(seed,unknown).smooth(6));
  std::cout<<"Set planner: year, library, dedup, transitions, bridge and target tests passed\n";
+ // Recomendaciones en vivo: exact genre membership, local and harmonic ordering,
+ // no cross-genre fallbacks and no duplicate seed or recording.
+ assert(genreCodes("Reggaetón")==genreCodes("REGUETON"));
+ assert(genreCodes("(17)")==genreCodes("Rock"));
+ assert(genreCodes("Salsa; Bachata").size()==2);
+ assert(genreCodes("Sin genero").empty()&&genreCodes("Unknown").empty());
+ assert(genreFromFolder("/Music/Salsa/2020/track.mp3")=="salsa");
+ assert(genreFromFolder("/Music/Random/Reggaeton Song.mp3").empty());
+ assert(genreFromFolder("/Music/2024/track.mp3").empty());
+ Hit now;now.artist="Singer";now.title="Playing";now.genre="Reggaetón";now.key="8A";now.bpm=95;now.path="/music/playing.mp3";
+ Hit nearLive=now;nearLive.artist="Other";nearLive.title="Near";nearLive.genre="regueton";nearLive.path="/music/near.mp3";nearLive.bpm=96;
+ Hit farLive=nearLive;farLive.title="Far";farLive.key="2B";farLive.bpm=125;farLive.path="/music/far.mp3";
+ Hit wrongLive=nearLive;wrongLive.title="Wrong genre";wrongLive.genre="dembow";wrongLive.path="/music/wrong.mp3";
+ Hit untagged=nearLive;untagged.title="Unknown";untagged.genre="";untagged.path="/music/unknown.mp3";
+ Hit cloud=nearLive;cloud.title="Cloud";cloud.path="";cloud.source="Shazam";
+ Hit duplicate=nearLive;duplicate.source="Spotify";duplicate.rank=1;duplicate.path="";
+ std::vector<Hit> liveCatalog{now,wrongLive,farLive,untagged,cloud,duplicate,nearLive};
+ LiveGenreIndex liveIndex;liveIndex.rebuild(liveCatalog);
+ auto live=liveIndex.recommend(liveCatalog,now,[](const Hit&){return true;});
+ assert(live.size()==3&&live[0].title=="Near"&&live[1].title=="Far"&&live[2].title=="Cloud");
+ assert(live[0].path==nearLive.path);
+ auto noGenre=now;noGenre.genre="";
+ assert(liveIndex.recommend(liveCatalog,noGenre,[](const Hit&){return true;}).empty());
+ auto otherGenre=now;otherGenre.genre="dembow";
+ assert(liveIndex.recommend(liveCatalog,otherGenre,[](const Hit&){return true;}).size()==1);
+ nearLive.genreOrigin="folder";nearLive.yearKind="library";nearLive.rank=999999;
+ assert(parseCatalog(serialize({nearLive}))[0].genreOrigin=="folder");
+ auto liveTag=nearLive;liveTag.genre="salsa";liveTag.genreOrigin="tag";enrichRanking(nearLive,liveTag);
+ assert(nearLive.genre=="salsa"&&nearLive.genreOrigin=="tag");
+ std::cout<<"Live genre: strict genre, synonyms, folder fallback and ranking passed\n";
+ // Measure cached index retrieval against a realistically sized DJ library.
+ std::vector<Hit> bigLive;
+ for(int i=0;i<25000;++i){auto h=now;h.title="Track "+std::to_string(i);h.path="/music/"+std::to_string(i)+".mp3";h.genre=i%5?"cumbia":"reggaeton";h.bpm=95+i%15;bigLive.push_back(h);}
+ LiveGenreIndex bigLiveIndex;bigLiveIndex.rebuild(bigLive);
+ auto liveBegin=std::chrono::steady_clock::now();
+ auto quick=bigLiveIndex.recommend(bigLive,now,[](const Hit&){return true;});
+ assert(quick.size()==60);
+ std::cout<<"Live genre (25k songs): "<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-liveBegin).count()<<" ms\n";
  if(argc>1){
      std::ifstream f(argv[1]);std::ostringstream stream;stream<<f.rdbuf();
      auto bundled=parseCatalog(stream.str(),true);

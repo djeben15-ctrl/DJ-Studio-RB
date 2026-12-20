@@ -12,7 +12,7 @@ namespace rbsmart
 {
 struct Hit
 {
-    std::string artist, title, key, genre, path, yearKind, revision, source, market, period;
+    std::string artist, title, key, genre, path, yearKind, revision, source, market, period, genreOrigin;
     int year = 0, rank = 0, chartYear = 0;
     double bpm = 0;
 };
@@ -116,7 +116,7 @@ inline std::vector<Hit> parseCatalog(const std::string& text, bool remote = fals
     auto artist = index("artist"), title = index(chart ? "song" : "title");
     auto year = index(chart ? "date" : "year"), k = index(chart ? "simplified_key" : "key");
     auto bpm = index("bpm"), rank = index("rank"), genre = index(chart ? "cdr_genre" : "genre");
-    auto path = index("path"), kind = index("year_kind"), revision = index("revision");
+    auto path = index("path"), kind = index("year_kind"), revision = index("revision"), genreOrigin=index("genre_origin");
     auto source = index("chart_source"), market=index("chart_market"), period=index("chart_period"), chartYear=index("chart_year");
     if (artist < 0 || title < 0 || year < 0 || k < 0 || (!chart && rank < 0)) return {};
     std::vector<Hit> out;
@@ -125,7 +125,7 @@ inline std::vector<Hit> parseCatalog(const std::string& text, bool remote = fals
         const auto& r = rows[i];
         auto get=[&](int j){return j >= 0 && static_cast<size_t>(j)<r.size()?r[static_cast<size_t>(j)]:std::string{};};
         Hit h;
-        h.artist=get(artist); h.title=get(title); h.key=key(get(k)); h.genre=get(genre);
+        h.artist=get(artist); h.title=get(title); h.key=key(get(k)); h.genre=get(genre); h.genreOrigin=get(genreOrigin);
         h.year=std::atoi(get(year).c_str()); h.bpm=std::atof(get(bpm).c_str());
         h.rank=chart?1:std::atoi(get(rank).c_str());
         // Do not let an Internet catalog set a path on this machine.
@@ -151,10 +151,10 @@ inline std::string quote(const std::string& s)
 }
 inline std::string serialize(const std::vector<Hit>& hits)
 {
-    std::string s="artist,title,year,key,bpm,rank,genre,path,year_kind,revision,chart_source,chart_market,chart_period,chart_year\n";
+    std::string s="artist,title,year,key,bpm,rank,genre,path,year_kind,revision,chart_source,chart_market,chart_period,chart_year,genre_origin\n";
     for(const auto& h:hits)
         s+=quote(h.artist)+","+quote(h.title)+","+std::to_string(h.year)+","+quote(h.key)+","+
-          std::to_string(h.bpm)+","+std::to_string(h.rank)+","+quote(h.genre)+","+quote(h.path)+","+quote(h.yearKind)+","+quote(h.revision)+","+quote(h.source)+","+quote(h.market)+","+quote(h.period)+","+std::to_string(h.chartYear)+"\n";
+          std::to_string(h.bpm)+","+std::to_string(h.rank)+","+quote(h.genre)+","+quote(h.path)+","+quote(h.yearKind)+","+quote(h.revision)+","+quote(h.source)+","+quote(h.market)+","+quote(h.period)+","+std::to_string(h.chartYear)+","+quote(h.genreOrigin)+"\n";
     return s;
 }
 // Chart period is separate from release date. Read an ISO date only; never guess
@@ -247,7 +247,8 @@ inline void enrichRanking(Hit& ranking,const Hit& known)
 {
     if(normal(ranking.artist)!=normal(known.artist)||normal(ranking.title)!=normal(known.title))return;
     if(ranking.key.empty())ranking.key=known.key;
-    if(ranking.genre.empty())ranking.genre=known.genre;
+    auto genreTrust=[](const Hit& h){return h.genre.empty()?0:(h.genreOrigin=="tag"?3:(h.genreOrigin=="folder"?2:1));};
+    if(genreTrust(known)>genreTrust(ranking)){ranking.genre=known.genre;ranking.genreOrigin=known.genreOrigin;}
     if(ranking.bpm<=0)ranking.bpm=known.bpm;
     if(ranking.path.empty()&&!known.path.empty())ranking.path=known.path;
     if(releaseConfidence(known)>releaseConfidence(ranking))

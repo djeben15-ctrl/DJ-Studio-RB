@@ -24,7 +24,8 @@ public:
         modeChoice.addItem("Universal", 2);
         modeChoice.setSelectedId(1, juce::dontSendNotification);
         modeChoice.onChange = [this] { modeChanged(); };
-        libraryButton.setButtonText("BIBLIOTECA");
+        libraryButton.setButtonText("ANALIZAR CARPETA");
+        libraryButton.setTooltip("Escanea carpeta y subcarpetas, guarda genero, BPM, tonalidad y metadatos.");
         referenceButton.setButtonText("ABRIR REFERENCIA");
         permissionButton.setButtonText("Permiso");
         permissionButton.setTooltip("Autorizar lectura del mezclador mediante Accesibilidad de macOS");
@@ -81,6 +82,12 @@ public:
         receiverReady = receiver.bindToPort(rbliveassist::smartMixPort, "127.0.0.1");
         modeChanged();
         startTimerHz(20);
+        const auto saved=libraryFolderFile();
+        if(saved.existsAsFile())
+        {
+            const auto path=saved.loadFileAsString().trim();
+            if(juce::File::isAbsolutePath(path)){juce::File folder(path);if(folder.isDirectory())scanLibrary(folder,false);}
+        }
     }
 
     ~LiveAssistRoot() override
@@ -159,10 +166,12 @@ private:
     std::array<juce::String,2> legacyLastNames;
     std::array<bool,2> legacyPlaying{};
     bool legacyPending=false;
+    int playbackDeck=-1;juce::uint32 playbackSeen=0;
+    std::array<bool,2> connectedPlaying{};
     int legacyTicks=0, legacyActive=-1;
     std::unique_ptr<juce::FileChooser> chooser;
     bool receiverReady = false, connected = false, dropHover = false;
-    int helloTicks = 0, lastActiveDeck = -1;
+    int helloTicks = 0, lastActiveDeck = -1, folderScanGeneration=0;
     juce::uint32 lastSeen = 0;
     std::array<juce::String, 2> lastTrackSignature;
 
@@ -179,6 +188,7 @@ private:
         connected = false; helloTicks = 0; lastActiveDeck = -1;
         lastTrackSignature = {};
         legacyLastNames = {}; legacyPlaying = {}; legacyActive = -1; legacyTicks = 40;
+        playbackDeck=-1;playbackSeen=0;connectedPlaying={};
         panel.setDirectLoadAvailable(false);
         if (isAutomatic())
         {
@@ -237,11 +247,11 @@ private:
         if (!isAutomatic()) return;
         if (connected && juce::Time::getMillisecondCounter() - lastSeen > 7500u)
         {
-            connected = false; lastTrackSignature = {}; lastActiveDeck = -1;
+            connected = false; lastTrackSignature = {}; lastActiveDeck = -1;playbackDeck=-1;connectedPlaying={};
             panel.setDirectLoadAvailable(false);
             connection.setText("Sin conexion | arrastra una pista", juce::dontSendNotification);
         }
-        if (!connected && ++legacyTicks >= 50)
+        if (++legacyTicks >= 50)
         {
             legacyTicks=0;
             queryLegacy();
@@ -256,10 +266,10 @@ private:
 
     void queryLegacy()
     {
-        if (legacyPending || connected || !isAutomatic()) return;
+        if (legacyPending || !isAutomatic()) return;
         if (!rblegacy::permissionGranted())
         {
-            connection.setText("Sin puente | pulsa Permiso", juce::dontSendNotification);
+            if(!connected)connection.setText("Sin puente | pulsa Permiso", juce::dontSendNotification);
             return;
         }
         legacyPending=true;
@@ -270,10 +280,31 @@ private:
                 if (auto* self=safe.getComponent())
                 {
                     self->legacyPending=false;
-                    if (self->isAutomatic() && !self->connected) self->applyLegacy(result);
+                    if(self->isAutomatic())
+                    {
+                        if(self->connected)self->applyConnectedPlayback(result);
+                        else self->applyLegacy(result);
+                    }
                 }
             });
         }));
+    }
+    int actualPlaybackDeck()const
+    {
+        return playbackDeck>=0&&juce::Time::getMillisecondCounter()-playbackSeen<6000u?playbackDeck:-1;
+    }
+    void applyConnectedPlayback(const rblegacy::Snapshot& snapshot)
+    {
+        if(!snapshot.running||!snapshot.readable){playbackDeck=-1;connectedPlaying={};return;}
+        int newlyPlaying=-1;
+        for(int d=0;d<2;++d)if(snapshot.decks[d].playing&&!connectedPlaying[d])newlyPlaying=d;
+        connectedPlaying={snapshot.decks[0].playing,snapshot.decks[1].playing};
+        int active=-1;
+        if(connectedPlaying[0]!=connectedPlaying[1])active=connectedPlaying[0]?0:1;
+        else if(connectedPlaying[0]&&connectedPlaying[1])active=newlyPlaying>=0?newlyPlaying:(playbackDeck>=0?playbackDeck:lastActiveDeck);
+        const int previous=playbackDeck;playbackDeck=active;playbackSeen=juce::Time::getMillisecondCounter();
+        if(active>=0&&active!=previous)panel.deckActivated(active);
+        if(active>=0)connection.setText("Conectado | DECK "+juce::String(active==0?"A":"B")+" PLAYING",juce::dontSendNotification);
     }
     void applyLegacy(const rblegacy::Snapshot& snapshot)
     {
@@ -289,7 +320,7 @@ private:
         }
         if (legacyFiles.empty())
         {
-            connection.setText("Pantalla | elige BIBLIOTECA", juce::dontSendNotification);
+            connection.setText("Pantalla | ANALIZAR CARPETA", juce::dontSendNotification);
             return;
         }
         int changed=-1, newPlaying=-1;
@@ -368,7 +399,9 @@ private:
                     metadata.set("title", message.getProperty("title", {}).toString());
                     metadata.set("date", message.getProperty("date", {}).toString());
                     metadata.set("initialkey", message.getProperty("initialkey", {}).toString());
+                    metadata.set("genre", message.getProperty("genre", {}).toString());
                     panel.trackLoadedFromFile(deck, file, bpm, metadata);
+                    if(actualPlaybackDeck()>=0)panel.deckActivated(actualPlaybackDeck());
                     connection.setText("Conectado | DECK " + juce::String(deck == 0 ? "A" : "B"),
                                        juce::dontSendNotification);
                 }
@@ -376,7 +409,8 @@ private:
             else if (type == "active" && connected)
             {
                 noteConnection();
-                const int deck = juce::jlimit(0, 1, static_cast<int>(message.getProperty("deck", 0)));
+                const int reportedDeck = juce::jlimit(0, 1, static_cast<int>(message.getProperty("deck", 0)));
+                const int deck=actualPlaybackDeck()>=0?actualPlaybackDeck():reportedDeck;
                 if (lastActiveDeck != deck)
                 {
                     lastActiveDeck = deck;
@@ -386,6 +420,11 @@ private:
         }
     }
 
+    static juce::File libraryFolderFile()
+    {
+        auto dir=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("RBSmartMix");
+        dir.createDirectory();return dir.getChildFile("library-folder.txt");
+    }
     void chooseLibrary()
     {
         chooser = std::make_unique<juce::FileChooser>(
@@ -397,23 +436,27 @@ private:
             [safe](const juce::FileChooser& fileChooser) {
                 const auto folder = fileChooser.getResult();
                 if (auto* self = safe.getComponent())
-                    if (folder.isDirectory()) self->scanLibrary(folder);
+                    if (folder.isDirectory()) {libraryFolderFile().replaceWithText(folder.getFullPathName());self->scanLibrary(folder,true);}
             });
     }
 
-    void scanLibrary(const juce::File& folder)
+    void scanLibrary(const juce::File& folder,bool estimate)
     {
+        const int generation=++folderScanGeneration;
+        libraryButton.setEnabled(false);libraryButton.setButtonText("Buscando archivos...");
         connection.setText("Indexando biblioteca...", juce::dontSendNotification);
         juce::Component::SafePointer<LiveAssistRoot> safe(this);
-        scanPool.addJob(std::function<void()>([safe, folder] {
+        scanPool.addJob(std::function<void()>([safe,folder,estimate,generation] {
             juce::Array<juce::File> allFiles, audioFiles;
             folder.findChildFiles(allFiles, juce::File::findFiles, true);
             for (const auto& file : allFiles)
                 if (audioFile(file)) audioFiles.add(file);
-            juce::MessageManager::callAsync([safe, audioFiles] {
+            juce::MessageManager::callAsync([safe,audioFiles,estimate,generation] {
                 if (auto* self = safe.getComponent())
                 {
-                    self->panel.setLibrary(audioFiles);
+                    if(self->folderScanGeneration!=generation)return;
+                    self->libraryButton.setEnabled(true);self->libraryButton.setButtonText("ANALIZAR CARPETA");
+                    self->panel.setLibrary(audioFiles,estimate);
                     self->legacyFiles.clear();
                     for (const auto& f:audioFiles)
                     {
@@ -449,7 +492,7 @@ class LiveAssistApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "RB Smart Mix Universal"; }
-    const juce::String getApplicationVersion() override { return "1.7.0"; }
+    const juce::String getApplicationVersion() override { return "1.8.0"; }
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
 

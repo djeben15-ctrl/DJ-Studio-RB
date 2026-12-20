@@ -91,3 +91,16 @@ Para buscar 2018 sin importar la Key, pulsa Solo año, escribe 2018 y pulsa Busc
 8. Edita el orden con Subir/Bajar, Quitar o Vaciar. Cada fila muestra compatibilidad estimada, cambios de estilo o datos faltantes y un consejo de transicion. Comprueba las transiciones de oido: no analiza frases ni genera efectos o mezclas de audio.
 9. Exporta CSV para conservar el plan entero (incluye canciones del catalogo, anio, Key, BPM, genero, tiempos planeados y consejos). Exporta M3U8 para obtener una lista de archivos locales existentes, en orden. Las pistas sin archivo local no se incluyen en M3U8 y el estado indica el numero exportado. Importa el M3U8 en un reproductor compatible o abre las canciones desde tu biblioteca DJ. Exporta antes de cerrar la ventana; no se guarda automaticamente la sesion.
 10. Este modo usa una copia del catalogo disponible al abrir la ventana, con datos locales/guardados. No requiere Internet para crear el plan, no transmite audio y no descarga canciones. Cierra y reabre Set Inteligente despues de actualizar rankings o terminar el analisis de biblioteca.
+
+## V1.8 - SET INTELIGENTE EN VIVO
+
+El boton **SET INTELIGENTE** cambia la lista existente a recomendaciones por genero del deck activo. No abre otra ventana. Pulsa otra vez para volver a filtros de anio, Key y armonia. La planificacion por duracion de V1.7 se sustituye por esta modalidad en vivo.
+
+1. Pulsa **ANALIZAR CARPETA** y selecciona tu carpeta principal de musica. Se incluyen subcarpetas. Primero se indexan etiquetas de genero, artista, titulo, anio, BPM y Key; las coincidencias aparecen mientras continua el analisis de audio de BPM/Key faltantes.
+2. El indice se guarda en el directorio de datos de RB Smart Mix (library-index.csv) y se recuerda la carpeta. Al abrir la aplicacion se valida la fecha de modificacion y tamano; las pistas sin cambios no requieren recalcular. Pulsa ANALIZAR CARPETA de nuevo para completar pendientes; no se escriben etiquetas en los originales.
+3. Abre DJ Studio RB y reproduce una pista. En AUTO se usa la referencia activa comunicada por el DJ o detectada mediante la lectura de platos disponible. Si ambos platos estan activos, selecciona A o B manualmente cuando sea necesario.
+4. Pulsa SET INTELIGENTE. Las coincidencias del mismo genero aparecen en la lista principal, primero las locales, ordenadas por armonia y BPM cuando se conocen. El filtro de fuente sigue funcionando. Arrastra una pista al plato o usa los botones de carga.
+5. El genero proviene de etiqueta, coincidencia exacta del catalogo o una subcarpeta con nombre reconocido (Salsa, Reggaeton, Cumbia, etc.). Esta ultima es una inferencia de organizacion, no un clasificador de audio. Si falta o es incorrecto, escribe el genero en el campo y pulsa Buscar. Al cambiar la referencia, vuelve a la deteccion automatica. Deja el campo manual vacio para restaurarla.
+6. Si no hay coincidencias, revisa el genero, la fuente y la carpeta. No se muestran pistas de otros generos como si fueran iguales. El programa no inventa BPM ni Key cuando el analisis no puede estimarlos.
+
+Haz el analisis completo antes de una mezcla exigente en equipos de pocos recursos. En funcionamiento normal se reutiliza el indice y no hace falta Internet para los archivos locales.
