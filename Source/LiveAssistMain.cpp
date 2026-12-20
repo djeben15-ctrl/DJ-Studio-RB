@@ -451,20 +451,20 @@ private:
             folder.findChildFiles(allFiles, juce::File::findFiles, true);
             for (const auto& file : allFiles)
                 if (audioFile(file)) audioFiles.add(file);
-            juce::MessageManager::callAsync([safe,audioFiles,estimate,generation] {
+            std::map<juce::String,juce::File> names;
+            for(const auto& f:audioFiles)
+            {
+                const auto name=f.getFileName().toLowerCase();
+                auto inserted=names.emplace(name,f);
+                if(!inserted.second&&inserted.first->second!=f)inserted.first->second=juce::File{};
+            }
+            juce::MessageManager::callAsync([safe,audioFiles,estimate,generation,names=std::move(names)]()mutable {
                 if (auto* self = safe.getComponent())
                 {
                     if(self->folderScanGeneration!=generation)return;
                     self->libraryButton.setEnabled(true);self->libraryButton.setButtonText("ANALIZAR CARPETA");
                     self->panel.setLibrary(audioFiles,estimate);
-                    self->legacyFiles.clear();
-                    for (const auto& f:audioFiles)
-                    {
-                        const auto name=f.getFileName().toLowerCase();
-                        auto inserted=self->legacyFiles.emplace(name,f);
-                        if (!inserted.second && inserted.first->second!=f)
-                            inserted.first->second=juce::File{}; // Ambiguous same filename: do not guess.
-                    }
+                    self->legacyFiles=std::move(names);
                     self->legacyLastNames={}; self->legacyTicks=50;
                     self->connection.setText("Biblioteca lista | "
                         + juce::String(audioFiles.size()) + " canciones", juce::dontSendNotification);
@@ -492,7 +492,7 @@ class LiveAssistApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "RB Smart Mix Universal"; }
-    const juce::String getApplicationVersion() override { return "1.9.0"; }
+    const juce::String getApplicationVersion() override { return "2.0.0"; }
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
 
@@ -516,3 +516,4 @@ private:
     std::unique_ptr<MainWindow> window;
 };
 START_JUCE_APPLICATION(LiveAssistApplication)
+

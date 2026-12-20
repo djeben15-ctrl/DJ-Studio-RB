@@ -38,11 +38,12 @@ jobs:
           mkdir -p dist/RB-Smart-Mix-Universal
           cp -R "$APP_PATH" dist/RB-Smart-Mix-Universal/
           cp TUTORIAL-RB-SMART-MIX-UNIVERSAL.md Resources/CATALOG-SOURCE.md dist/RB-Smart-Mix-Universal/
-          ditto -c -k --sequesterRsrc --keepParent dist/RB-Smart-Mix-Universal "dist/RB-Smart-Mix-Universal-V1.9-SMART-MIX-FIX-macOS-Intel.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/RB-Smart-Mix-Universal "dist/RB-Smart-Mix-Universal-V2.0-BIBLIOTECA-LITE-macOS-Intel.zip"
       - name: Upload independent ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: RB-Smart-Mix-Universal-V1.9-SMART-MIX-FIX-macOS-High-Sierra
-          path: dist/RB-Smart-Mix-Universal-V1.9-SMART-MIX-FIX-macOS-Intel.zip
+          name: RB-Smart-Mix-Universal-V2.0-BIBLIOTECA-LITE-macOS-High-Sierra
+          path: dist/RB-Smart-Mix-Universal-V2.0-BIBLIOTECA-LITE-macOS-Intel.zip
           if-no-files-found: error
           retention-days: 14
+

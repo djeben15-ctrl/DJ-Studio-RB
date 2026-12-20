@@ -178,6 +178,28 @@ int main(int argc,char** argv){
  auto quick=bigLiveIndex.recommend(bigLive,now,[](const Hit&){return true;});
  assert(quick.size()==60);
  std::cout<<"Live genre (25k songs): "<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-liveBegin).count()<<" ms\n";
+ // V2.0: test a library matching the user's size, including cached audio facts.
+ std::vector<Hit> offline;offline.reserve(33620);
+ for(int i=0;i<33620;++i){
+   Hit h;h.artist="Artist "+std::to_string(i%1000);h.title="Pista "+std::to_string(i);
+   h.path="/music/dj/"+std::to_string(i)+".mp3";h.rank=999999;h.yearKind="library";
+   h.bpm=90+i%30;h.key=i%2?"1A":"2A";h.revision="123:456:genre3:full";
+   offline.push_back(std::move(h));
+ }
+ auto restored=parseCatalog(serialize(offline));
+ assert(restored.size()==offline.size()&&restored[33619].bpm==offline[33619].bpm);
+ assert(restored[33619].key=="1A"&&restored[33619].revision=="123:456:genre3:full");
+ LiveGenreIndex liteIndex;liteIndex.rebuild(restored);
+ Hit playing=restored[0];playing.genre.clear();
+ const auto liteBegin=std::chrono::steady_clock::now();
+ auto lite=liteIndex.adaptive(restored,playing,[](const Hit&){return true;});
+ auto liteMillis=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-liteBegin).count();
+ assert(lite.match==LiveMatch::artist&&lite.hits.size()==33);
+ for(const auto& h:lite.hits)assert(h.path!=playing.path&&h.artist==playing.artist);
+ // Replace the entire snapshot and rebuild: never retain rows from an old folder.
+ restored.resize(1);liteIndex.rebuild(restored);
+ assert(liteIndex.adaptive(restored,playing,[](const Hit&){return true;}).hits.empty());
+ std::cout<<"V2.0: 33,620 cached paths; BPM/Key/revision round trip; no-genre search "<<liteMillis<<" ms; snapshot replacement passed\n";
  if(argc>1){
      std::ifstream f(argv[1]);std::ostringstream stream;stream<<f.rdbuf();
      auto bundled=parseCatalog(stream.str(),true);

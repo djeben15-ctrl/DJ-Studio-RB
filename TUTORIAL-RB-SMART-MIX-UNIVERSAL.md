@@ -113,3 +113,13 @@ Haz el analisis completo antes de una mezcla exigente en equipos de pocos recurs
 - Primero muestra el mismo genero comprobado por etiqueta, carpeta o catalogo; si el genero de referencia no se conoce, puede estimarlo por consenso de al menos tres pistas etiquetadas del mismo artista (80% o mas de las etiquetas coincidentes), y lo indica. No clasifica el genero de audio.
 - Si no hay coincidencias, con **Ampliar si no hay coincidencias** activado busca familia musical, artista, misma carpeta, BPM/Key o biblioteca. Cada tipo de alternativa se identifica; no se presenta como genero exacto. Desmarca Ampliar para exigir coincidencia de genero (la busqueda de texto explicita sigue disponible).
 - Para diagnosticar, revisa el progreso y numero de canciones con genero, la referencia A/B y la fuente. La lista debe aparecer aunque el analisis completo siga en progreso si hay archivos locales detectados. Si no hay archivos ni metadatos compatibles, analiza la carpeta, escribe un genero o artista, o cambia fuente a Todas.
+
+
+## V2.0 - Biblioteca LITE (Mac Intel)
+
+1. Pulsa **ANALIZAR CARPETA** y elige la carpeta principal. Incluye las subcarpetas.
+2. Deja terminar el primer analisis antes de una sesion exigente. Se guardan titulo, artista, etiquetas, genero, anio disponible, BPM y Key Camelot. Solo se estima BPM/Key cuando faltan etiquetas; una tonalidad no concluyente queda vacia. El genero proviene de etiquetas, carpetas o catalogos, no de un clasificador de audio.
+3. **Pausar** detiene el trabajo al final de la pista en curso (puede tomar unos segundos). Guarda el avance y permite usar el indice. **Continuar** retoma el trabajo. El analizador trabaja a prioridad baja y publica el progreso sin reconstruir la lista completa en cada pista.
+4. La proxima vez, abre Smart Mix con la misma carpeta/disco conectado. Se verifica el indice guardado y solo se leen etiquetas nuevas o modificadas; no se inicia un nuevo analisis de audio automatico. Usa **Completar analisis** para procesar las pistas pendientes, nuevas o modificadas.
+5. Pulsa **SET INTELIGENTE**, o **Filtros** para elegir anio, Key y armonia. Se consulta el indice en memoria sin decodificar las canciones candidatas. Puedes usarlo sin Internet. Al pasar el raton sobre el estado del analisis, se ven los totales de BPM, Key y genero disponibles.
+6. El indice se guarda aproximadamente cada 30 segundos mientras hay cambios, al pausar y al finalizar. Si cierras la app antes de completar, pulsa Completar analisis al volver a abrirla; se recupera lo guardado. Un cierre brusco puede requerir repetir el ultimo tramo sin guardar. No se modifican los archivos de musica.

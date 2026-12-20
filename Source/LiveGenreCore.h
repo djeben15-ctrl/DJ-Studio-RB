@@ -170,9 +170,11 @@ struct LiveGenreIndex
     struct Row {size_t index;std::string id;};
     std::unordered_map<std::string,std::vector<Row>> buckets;
     std::unordered_map<std::string,std::string> artistGuess;
+    struct Prepared {std::string id,artist,title,key,folder;std::vector<std::string> genres;};
+    std::vector<Prepared> prepared;
     void rebuild(const std::vector<Hit>& catalog)
     {
-        buckets.clear();artistGuess.clear();
+        buckets.clear();artistGuess.clear();prepared.clear();prepared.reserve(catalog.size());
         std::unordered_map<std::string,std::unordered_map<std::string,int>> votes;
         std::unordered_set<std::string> voted;
         for(size_t i=0;i<catalog.size();++i)
@@ -180,6 +182,7 @@ struct LiveGenreIndex
             const auto& h=catalog[i];
             const auto id=liveId(h);
             const auto codes=genreCodes(h.genre);
+            prepared.push_back({id,genreFold(h.artist),genreFold(h.title),key(h.key),parentFolder(h.path),codes});
             for(const auto& genre:codes)buckets[genre].push_back({i,id});
             const auto artist=normal(h.artist);
             if(codes.size()==1&&!broadGenre(codes[0])&&!namedGenre(codes[0]).empty()&&!artist.empty()&&artist!="artistasinetiqueta"&&!technicalDjPrefix(h.artist)&&voted.insert(id).second)++votes[artist][codes[0]];
@@ -200,7 +203,7 @@ struct LiveGenreIndex
     {
         std::vector<Hit> out;
         const auto genres=genreCodes(seed.genre);
-        if(genres.empty()||limit==0)return out;
+        if(genres.empty()||limit==0||prepared.size()!=catalog.size())return out;
         const auto seedId=liveId(seed);const auto seedKey=key(seed.key);
         std::unordered_set<size_t> visited;
         std::vector<std::pair<double,size_t>> scored;
@@ -216,7 +219,7 @@ struct LiveGenreIndex
                 // A local playable match first; within each group, harmony and BPM
                 // take precedence over charts. Missing musical facts are not invented.
                 double cost=h.path.empty()?200.0:0.0;
-                if(!seedKey.empty()){auto k=key(h.key);cost+=k.empty()?45.0:(k==seedKey?0.0:(compatible(seedKey,k)?5.0:65.0));}
+                if(!seedKey.empty()){const auto& k=prepared[row.index].key;cost+=k.empty()?45.0:(k==seedKey?0.0:(compatible(seedKey,k)?5.0:65.0));}
                 if(hasBpm(seed.bpm))cost+=hasBpm(h.bpm)?std::min(70.0,std::abs(seed.bpm-h.bpm)*2.0):40.0;
                 if(releaseConfidence(seed)>0&&releaseConfidence(h)>0)cost+=std::min(10.0,double(std::abs(seed.year-h.year)));
                 cost+=(h.rank>0&&h.rank<999999)?std::min(10.0,std::log1p(double(h.rank))):10.0;
@@ -227,7 +230,7 @@ struct LiveGenreIndex
         std::unordered_set<std::string> ids,paths;
         for(const auto& entry:scored)
         {
-            const auto& h=catalog[entry.second];const auto id=liveId(h);
+            const auto& h=catalog[entry.second];const auto& id=prepared[entry.second].id;
             if(ids.count(id)||(!h.path.empty()&&paths.count(h.path)))continue;
             ids.insert(id);if(!h.path.empty())paths.insert(h.path);
             out.push_back(h);if(out.size()>=limit)break;
@@ -239,7 +242,7 @@ struct LiveGenreIndex
     {
         auto exact=recommend(catalog,seed,allowed,limit);
         if(!exact.empty())return {std::move(exact),LiveMatch::exact};
-        if(limit==0)return {};
+        if(limit==0||prepared.size()!=catalog.size())return {};
         const auto seedId=liveId(seed),seedKey=key(seed.key),folder=parentFolder(seed.path);
         const auto genres=genreCodes(seed.genre);
         std::vector<std::pair<double,size_t>> textMatches, sameArtist, related, sameFolder, musical, library;
@@ -247,9 +250,9 @@ struct LiveGenreIndex
         const auto manualQuery=seed.genreOrigin=="manual"?genreFold(seed.genre):std::string{};
         for(size_t n=0;n<catalog.size();++n)
         {
-            const auto& h=catalog[n];
-            if(!allowed(h)||(!seed.title.empty()&&liveId(h)==seedId)||(!seed.path.empty()&&h.path==seed.path))continue;
-            const auto hkey=key(h.key);
+            const auto& h=catalog[n];const auto& info=prepared[n];
+            if(!allowed(h)||(!seed.title.empty()&&info.id==seedId)||(!seed.path.empty()&&h.path==seed.path))continue;
+            const auto& hkey=info.key;
             const bool harmonic=!seedKey.empty()&&!hkey.empty()&&compatible(seedKey,hkey);
             const bool tempoKnown=hasBpm(seed.bpm)&&hasBpm(h.bpm);
             const double gap=tempoKnown?std::abs(seed.bpm-h.bpm):999.0;
@@ -258,14 +261,14 @@ struct LiveGenreIndex
             if(!seedKey.empty())cost+=hkey.empty()?45.0:(hkey==seedKey?0.0:(harmonic?5.0:65.0));
             if(hasBpm(seed.bpm))cost+=tempoKnown?std::min(70.0,gap*2.0):40.0;
             cost+=(h.rank>0&&h.rank<999999)?std::min(10.0,std::log1p(double(h.rank))):10.0;
-            if(!seed.artist.empty()&&normal(h.artist)==normal(seed.artist))cost-=6.0;
-            const auto candidateArtist=genreFold(h.artist);
-            if(manualQuery.size()>=2&&(candidateArtist.find(manualQuery)!=std::string::npos||genreFold(h.title).find(manualQuery)!=std::string::npos))textMatches.emplace_back(cost,n);
+            if(!artistQuery.empty()&&info.artist==artistQuery)cost-=6.0;
+            const auto& candidateArtist=info.artist;
+            if(manualQuery.size()>=2&&(candidateArtist.find(manualQuery)!=std::string::npos||info.title.find(manualQuery)!=std::string::npos))textMatches.emplace_back(cost,n);
             if(!artistQuery.empty()&&artistQuery!="artistasinetiqueta"&&!technicalDjPrefix(seed.artist)&&candidateArtist==artistQuery)sameArtist.emplace_back(cost,n);
-            const auto hc=genreCodes(h.genre);
+            const auto& hc=info.genres;
             const bool isRelated=relatedGenre(genres,hc);
             if(isRelated)related.emplace_back(cost,n);
-            const bool inFolder=!folder.empty()&&!h.path.empty()&&parentFolder(h.path)==folder;
+            const bool inFolder=!folder.empty()&&!h.path.empty()&&info.folder==folder;
             // Same-folder unknown tags can help DJ libraries, but are not called exact genre.
             if(inFolder&&(hc.empty()||genres.empty()||isRelated))sameFolder.emplace_back(cost,n);
             if(harmonic||nearTempo)musical.emplace_back(cost,n);
@@ -276,7 +279,7 @@ struct LiveGenreIndex
             std::unordered_set<std::string> ids,paths;
             for(const auto& pair:scored)
             {
-                const auto& h=catalog[pair.second];const auto id=liveId(h);
+                const auto& h=catalog[pair.second];const auto& id=prepared[pair.second].id;
                 if(ids.count(id)||(!h.path.empty()&&paths.count(h.path)))continue;
                 ids.insert(id);if(!h.path.empty())paths.insert(h.path);
                 result.hits.push_back(h);if(result.hits.size()>=limit)break;
@@ -295,3 +298,4 @@ struct LiveGenreIndex
     }
 };
 }
+
