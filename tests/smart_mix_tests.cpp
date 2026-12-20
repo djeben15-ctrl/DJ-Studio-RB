@@ -139,6 +139,37 @@ int main(int argc,char** argv){
  auto liveTag=nearLive;liveTag.genre="salsa";liveTag.genreOrigin="tag";enrichRanking(nearLive,liveTag);
  assert(nearLive.genre=="salsa"&&nearLive.genreOrigin=="tag");
  std::cout<<"Live genre: strict genre, synonyms, folder fallback and ranking passed\n";
+ // Regression: DJ filenames prefixed by BPM, old genre taxonomies, empty
+ // genre fields and a manual artist query must not leave the list unusable.
+ auto dj=parseDjFileName("100 - Daddy Yankee - IMPACTO (In Flow) [XINO x MACTI]");
+ assert(dj.artist=="Daddy Yankee"&&dj.title=="IMPACTO (In Flow) [XINO x MACTI]");
+ auto fifty=parseDjFileName("50 Cent - In Da Club");assert(fifty.artist=="50 Cent");
+ std::string wrongArtist="100",fullTitle="100 - Daddy Yankee - IMPACTO (In Flow) [XINO x MACTI]";
+ assert(correctIdentity(fullTitle,wrongArtist,fullTitle)&&wrongArtist=="Daddy Yankee"&&fullTitle=="IMPACTO (In Flow) [XINO x MACTI]");
+ assert(genreFromFolder("/DJ/01 - REGGAETON 2000-2010/Track.mp3")=="reggaeton");
+ assert(genreFromFolder("/DJ/Salsa y Cumbia/song.mp3").empty());
+ Hit daddy=now;daddy.artist="Daddy Yankee";daddy.title="Impacto";daddy.path="/DJ/Various/Impacto.mp3";daddy.genre="daddy";daddy.genreOrigin="manual";
+ Hit otherDaddy=daddy;otherDaddy.title="Otro tema";otherDaddy.path="/DJ/Other/Otro tema.mp3";otherDaddy.genre="";
+ auto unrelated=wrongLive;unrelated.artist="Other";unrelated.title="Different";
+ std::vector<Hit> fallbackCatalog{daddy,otherDaddy,unrelated};
+ LiveGenreIndex adaptiveIndex;adaptiveIndex.rebuild(fallbackCatalog);
+ auto manualResult=adaptiveIndex.adaptive(fallbackCatalog,daddy,[](const Hit&){return true;});
+ assert(manualResult.match==LiveMatch::artist&&manualResult.hits.size()==1&&manualResult.hits[0].title=="Otro tema");
+ daddy.genre="reggaeton";daddy.genreOrigin="tag";
+ auto folderMatch=otherDaddy;folderMatch.artist="Other artist";folderMatch.path="/DJ/Various/Other.mp3";
+ fallbackCatalog={daddy,folderMatch};
+ adaptiveIndex.rebuild(fallbackCatalog);
+ auto fallbackResult=adaptiveIndex.adaptive(fallbackCatalog,daddy,[](const Hit&){return true;});
+ assert(fallbackResult.match==LiveMatch::folder&&fallbackResult.hits.size()==1);
+ assert(adaptiveIndex.adaptive(fallbackCatalog,daddy,[](const Hit&){return true;},false).hits.empty());
+ Hit manualGenre;manualGenre.genre="reggaeton";manualGenre.genreOrigin="manual";
+ adaptiveIndex.rebuild(liveCatalog);
+ assert(adaptiveIndex.adaptive(liveCatalog,manualGenre,[](const Hit&){return true;}).match==LiveMatch::exact);
+ Hit inferred=otherDaddy;inferred.genre="latin";inferred.genreOrigin="tag";inferred.path="/DJ/01 Reggaeton 2020/Track.mp3";improveFolderGenre(inferred);
+ assert(inferred.genre=="reggaeton"&&inferred.genreOrigin=="folder");
+ auto same1=now,same2=now,same3=now;same1.title="one";same2.title="two";same3.title="three";same1.path="/one";same2.path="/two";same3.path="/three";
+ adaptiveIndex.rebuild({same1,same2,same3});assert(adaptiveIndex.estimatedArtistGenre(now.artist)=="reggaeton");
+ std::cout<<"V1.9: prefix, manual artist, folder and fallback passed\n";
  // Measure cached index retrieval against a realistically sized DJ library.
  std::vector<Hit> bigLive;
  for(int i=0;i<25000;++i){auto h=now;h.title="Track "+std::to_string(i);h.path="/music/"+std::to_string(i)+".mp3";h.genre=i%5?"cumbia":"reggaeton";h.bpm=95+i%15;bigLive.push_back(h);}

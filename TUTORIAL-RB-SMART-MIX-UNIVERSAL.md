@@ -104,3 +104,12 @@ El boton **SET INTELIGENTE** cambia la lista existente a recomendaciones por gen
 6. Si no hay coincidencias, revisa el genero, la fuente y la carpeta. No se muestran pistas de otros generos como si fueran iguales. El programa no inventa BPM ni Key cuando el analisis no puede estimarlos.
 
 Haz el analisis completo antes de una mezcla exigente en equipos de pocos recursos. En funcionamiento normal se reutiliza el indice y no hace falta Internet para los archivos locales.
+
+## V1.9 - Correccion de recomendaciones en vivo
+
+- **SET INTELIGENTE** activa la vista y refresca si se pulsa otra vez. Para regresar a los filtros anteriores, usa **Filtros**. La busqueda inicia con todas las fuentes.
+- El campo acepta un genero (por ejemplo Reggaeton) o texto de artista (Daddy Yankee, daddy). Si se borra el campo y se pulsa Buscar o Set Inteligente, se restablece Auto. Si el texto no coincide con un genero pero si con artista o titulo, se muestra "Artista / texto", no se afirma que sea el mismo genero.
+- Corrige nombres DJ como "100 - Daddy Yankee - IMPACTO (In Flow)" para no confundir 100 con el artista. Muestra candidatos por nombre de archivo desde el comienzo del escaneo, aunque aun no se hayan leido todas las etiquetas. Se leen asimismo etiquetas ID3v1 y nombres de carpetas como "01 - Reggaeton 2000-2010". Conserva los BPM y Keys ya analizados de archivos no modificados.
+- Primero muestra el mismo genero comprobado por etiqueta, carpeta o catalogo; si el genero de referencia no se conoce, puede estimarlo por consenso de al menos tres pistas etiquetadas del mismo artista (80% o mas de las etiquetas coincidentes), y lo indica. No clasifica el genero de audio.
+- Si no hay coincidencias, con **Ampliar si no hay coincidencias** activado busca familia musical, artista, misma carpeta, BPM/Key o biblioteca. Cada tipo de alternativa se identifica; no se presenta como genero exacto. Desmarca Ampliar para exigir coincidencia de genero (la busqueda de texto explicita sigue disponible).
+- Para diagnosticar, revisa el progreso y numero de canciones con genero, la referencia A/B y la fuente. La lista debe aparecer aunque el analisis completo siga en progreso si hay archivos locales detectados. Si no hay archivos ni metadatos compatibles, analiza la carpeta, escribe un genero o artista, o cambia fuente a Todas.
