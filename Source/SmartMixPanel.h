@@ -2,6 +2,7 @@
 #include "SmartMixCore.h"
 #include "LiveGenreCore.h"
 #include "NextTrackCore.h"
+#include "DJLearningCore.h"
 #ifdef RB_SMART_MIX_BUNDLED
 #include "RBHitsData.h"
 #endif
@@ -53,7 +54,7 @@ public:
         }
         enable.setButtonText("Activo"); enable.setToggleState(true,juce::dontSendNotification);
         online.setButtonText("Internet"); online.setToggleState(false,juce::dontSendNotification);
-        for(auto* b:{&import,&refresh,&close,&apply,&loadA,&loadB,&settings,&exact,&wide,&harmonic,&keyOnly,&yearOnly,&harmonyOnly,&analyzeLibrary,&rankingsButton,&setPlanner,&backFilters,&pauseLibrary,&csvButton,&newSession})
+        for(auto* b:{&import,&refresh,&close,&apply,&loadA,&loadB,&settings,&exact,&wide,&harmonic,&keyOnly,&yearOnly,&harmonyOnly,&analyzeLibrary,&rankingsButton,&setPlanner,&backFilters,&pauseLibrary,&csvButton,&newSession,&djLab})
         {
             addAndMakeVisible(b);
             b->setColour(juce::TextButton::buttonColourId,juce::Colour(39,48,64));
@@ -85,7 +86,7 @@ public:
         addAndMakeVisible(browseTop); browseTop.setButtonText("Ver Top"); browseTop.setTooltip("Muestra rankings sin filtro de anio ni tonalidad; no son recomendaciones armonicas.");
         browseTop.setColour(juce::ToggleButton::textColourId,juce::Colour(205,218,230));browseTop.onClick=[this]{if(browseTop.getToggleState()){nextModel.endSequence();setPlanner.setToggleState(false,juce::dontSendNotification);sourceFilter.setSelectedId(1,juce::dontSendNotification);resized();}search();};
         rankingsButton.onClick=[this]{showRankingsMenu();};
-        setPlanner.setButtonText("SET INTELIGENTE");setPlanner.setTooltip("Motor inteligente local: genero, BPM, armonia e historial de transiciones reales.");
+        setPlanner.setButtonText("SET INTELIGENTE");setPlanner.setTooltip("Motor local: genero, BPM, armonia, secuencias, perfiles DJ y memoria confirmada.");
         setPlanner.setClickingTogglesState(false);
         setPlanner.onClick=[this]{
             if(!setPlanner.getToggleState()){sourceFilter.setSelectedId(5,juce::dontSendNotification);nextModel.endSequence();decks[selected].manualGenre.clear();genreInput.setText({},false);}
@@ -102,6 +103,20 @@ public:
         newSession.setButtonText("Nueva sesion");newSession.setTooltip("Permite recomendar canciones de nuevo; conserva las preferencias aprendidas.");
         newSession.onClick=[this]{nextModel.recentIds.clear();nextModel.recentPaths.clear();nextModel.endSequence();search();};
         alternatives.setColour(juce::ToggleButton::textColourId,juce::Colour(205,218,230));alternatives.onClick=[this]{search();};
+        djLab.setButtonText("DJ LAB");djLab.setTooltip("Aprender sets, perfil de DJ, musica faltante y memoria.");
+        djLab.onClick=[this]{showDJLab();};
+        addAndMakeVisible(targetGenre);targetGenre.addItem("Genero: actual",1);
+        const char* targets[]={"Cumbia","Salsa","Merengue","Reggaeton","Dembow","Bachata","House","Tech House","Electronica","Rock","Pop","Huayno","Trap latino"};
+        for(int i=0;i<13;++i)targetGenre.addItem(targets[i],i+2);
+        targetGenre.setSelectedId(1,juce::dontSendNotification);
+        targetGenre.setTooltip("Puente: destino de genero. El cambio requiere BPM y Key compatibles.");
+        addAndMakeVisible(energyChoice);energyChoice.addItem("Mantener",1);energyChoice.addItem("Subir energia",2);energyChoice.addItem("Bajar energia",3);
+        energyChoice.setSelectedId(1,juce::dontSendNotification);
+        energyChoice.setTooltip("Usa energia anotada (1-5) si ambos temas la tienen; si no, tendencia de BPM, no energia acustica.");
+        addAndMakeVisible(sequenceChoice);sequenceChoice.addItem("Siguiente",1);sequenceChoice.addItem("3 temas",2);sequenceChoice.addItem("5 temas",3);sequenceChoice.addItem("10 temas",4);
+        sequenceChoice.setSelectedId(1,juce::dontSendNotification);
+        sequenceChoice.setTooltip("Secuencia sugerida: cada paso compatible con el anterior. Azul siempre significa coincidencia con la referencia actual.");
+        targetGenre.onChange=energyChoice.onChange=sequenceChoice.onChange=[this]{search();};
         addAndMakeVisible(deckChoice); deckChoice.addItem("AUTO",1); deckChoice.addItem("A",2); deckChoice.addItem("B",3);
         deckChoice.setSelectedId(1,juce::dontSendNotification);
         for(auto* e:{&year,&tonic,&genreInput})
@@ -170,6 +185,8 @@ public:
         for(auto h:readCache("reference-index.csv")) referenceCache.emplace(h.path,std::move(h));
         loadReleaseCache();
         const auto modelFile=cache("set-learning.tsv");if(modelFile.existsAsFile()&&modelFile.getSize()<2*1024*1024)nextModel.restore(modelFile.loadFileAsString().toStdString());
+        const auto djFile=cache("dj-learning.tsv");
+        if(djFile.existsAsFile()&&djFile.getSize()<=8*1024*1024)djLearning.import(djFile.loadFileAsString().toStdString());
         syncButtons(); showReference();
     }
     ~SmartMixPanel() override
@@ -278,6 +295,7 @@ public:
     {
         // Directory traversal and preparation are done by workers, not the message thread.
         const bool same=files==libraryFiles;
+        djLibraryComplete=false;
         if(!same)
         {
             ++catalogEpoch;libraryIndex.clear();libraryByPath.clear();libraryTracks.clear();
@@ -304,6 +322,7 @@ public:
         const bool live=setPlanner.getToggleState();
         for(auto* b:{&yearOnly,&keyOnly,&harmonyOnly,&exact,&harmonic,&wide})b->setVisible(!live);
         year.setVisible(!live);tonic.setVisible(!live);genreInput.setVisible(live);backFilters.setVisible(live);alternatives.setVisible(live);newSession.setVisible(live);sourceFilter.setEnabled(!live);
+        targetGenre.setVisible(live);energyChoice.setVisible(live);sequenceChoice.setVisible(live);djLab.setVisible(live);
         if(!live)
         {
             auto first=a.removeFromTop(31);
@@ -321,6 +340,9 @@ public:
         {
             auto f=a.removeFromTop(34);backFilters.setBounds(f.removeFromRight(73));f.removeFromRight(5);apply.setBounds(f.removeFromRight(76));f.removeFromRight(5);
             genreInput.setBounds(f);auto options=a.removeFromTop(25);newSession.setBounds(options.removeFromRight(110));alternatives.setBounds(options);
+            auto lab=a.removeFromTop(30);djLab.setBounds(lab.removeFromRight(74));lab.removeFromRight(3);
+            sequenceChoice.setBounds(lab.removeFromRight(82));lab.removeFromRight(3);
+            energyChoice.setBounds(lab.removeFromRight(lab.getWidth()/2));lab.removeFromRight(3);targetGenre.setBounds(lab);
         }
         a.removeFromTop(7); auto sources=a.removeFromTop(29);
         browseTop.setBounds(sources.removeFromRight(90)); sources.removeFromRight(4);
@@ -345,8 +367,8 @@ public:
 private:
     juce::Label heading, reference, status, trackName, libraryProgress;
     juce::ToggleButton enable,online,browseTop,alternatives;
-    juce::TextButton import,refresh,close,apply,loadA,loadB,settings,exact,harmonic,wide,keyOnly,yearOnly,harmonyOnly,analyzeLibrary,rankingsButton,setPlanner,backFilters,pauseLibrary,csvButton,newSession;
-    juce::ComboBox deckChoice,sourceFilter;
+    juce::TextButton import,refresh,close,apply,loadA,loadB,settings,exact,harmonic,wide,keyOnly,yearOnly,harmonyOnly,analyzeLibrary,rankingsButton,setPlanner,backFilters,pauseLibrary,csvButton,newSession,djLab;
+    juce::ComboBox deckChoice,sourceFilter,targetGenre,energyChoice,sequenceChoice;
     juce::TextEditor year,tonic,genreInput;
     juce::ListBox list;
     juce::ThreadPool analysisPool{1},tempoPool{1},networkPool{1},downloadPool{1},libraryPool{1},catalogPool{1};
@@ -357,6 +379,11 @@ private:
     rbsmart::LiveGenreIndex genreIndex;
     rbsmart::NextTrackModel nextModel;
     std::vector<juce::String> nextReasons;
+    std::vector<bool> nextBlue;
+    rbsmart::DJLearning djLearning;
+    int djProfile=0;
+    bool djLibraryComplete=false;
+    std::unique_ptr<juce::FileChooser> djChooser;
     int genreEditorDeck=-1,genreEditorSerial=-1;
     std::unordered_map<std::string,size_t> libraryByPath;
     std::unordered_map<std::string,Hit> referenceCache;
@@ -536,6 +563,8 @@ private:
         libraryProgress.setText(progress,juce::dontSendNotification);
         libraryProgress.setTooltip(progress+" | "+detail);
         if(done){
+            djLibraryComplete=!libraryFiles.isEmpty()&&static_cast<int>(libraryTracks.size())>=libraryFiles.size();
+            if(!djLearning.rows.empty()&&!saveDJNotebook())libraryProgress.setTooltip(progress+" | No se pudo guardar el bloc");
             libraryScanning=false;analyzeLibrary.setEnabled(!libraryFiles.isEmpty());
             pauseLibrary.setEnabled(!libraryFiles.isEmpty());pauseLibrary.setButtonText("Completar analisis");
             libraryProgress.setText("BPM "+juce::String(snapshot.bpmCount)+" | Key "+juce::String(snapshot.keyCount)+(progress.contains("no guardado")?" | No guardado":" | Guardado"),juce::dontSendNotification);
@@ -545,7 +574,7 @@ private:
     }
     void scanLibraryTags(bool estimate)
     {
-        const int gen=++libraryGeneration;libraryToken->store(gen);libraryScanning=true;
+        const int gen=++libraryGeneration;libraryToken->store(gen);libraryScanning=true;djLibraryComplete=false;
         // Each scan has its own pause state; superseded scans cannot affect it.
         libraryPaused=std::make_shared<std::atomic<bool>>(false);
         analyzeLibrary.setEnabled(false);pauseLibrary.setEnabled(true);pauseLibrary.setButtonText("Pausar");
@@ -1162,6 +1191,75 @@ private:
             });
         }));
     }
+    // Imported tracklists are user-confirmed metadata only, not downloaded audio.
+    bool saveDJNotebook()
+    {
+        const auto wants=rbsmart::djWishlist(djLearning,libraryTracks,djLibraryComplete);
+        const bool txt=cache("musica-faltante.txt").replaceWithText(js(rbsmart::djExportWishlist(wants,false)));
+        const bool csv=cache("musica-faltante.csv").replaceWithText(js(rbsmart::djExportWishlist(wants,true)));
+        return txt&&csv;
+    }
+    void showDJLab()
+    {
+        juce::PopupMenu menu;
+        menu.addSectionHeader("DJ LEARNING | "+juce::String(static_cast<int>(djLearning.rows.size()))+" temas anotados");
+        menu.addItem(1,"Importar tracklist TSV verificado...");
+        menu.addItem(2,"Guardar plantilla TSV...");
+        menu.addItem(3,"Abrir bloc de musica faltante");
+        menu.addItem(4,"Exportar pendientes TXT...");
+        menu.addItem(5,"Exportar pendientes CSV...");
+        menu.addItem(6,"Confirmar pista sonando (memoria)",!liveReference().path.empty());
+        menu.addSeparator();
+        menu.addSectionHeader("Perfil de pulso (estimado, no identifica canciones)");
+        menu.addItem(10,"Sin perfil",true,djProfile==0);
+        menu.addItem(11,"Francis + Zelgo | 101 BPM aprox.",true,djProfile==1);
+        menu.addItem(12,"Discoteca 2025 | 104 BPM aprox.",true,djProfile==2);
+        menu.addItem(13,"Ver perfiles y limites");
+        juce::Component::SafePointer<SmartMixPanel> safe(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&djLab),[safe](int id){
+            if(auto* self=safe.getComponent())
+            {
+                if(id==1)self->importDJTracklist();
+                else if(id==2)self->exportDJFile("RB-DJ-tracklist.tsv",rbsmart::djTrackHeader());
+                else if(id==3){if(self->saveDJNotebook())cache("musica-faltante.txt").startAsProcess();else self->status.setText("No se pudo guardar el bloc.",juce::dontSendNotification);}
+                else if(id==4||id==5)self->exportDJFile(id==4?"RB-Musica-faltante.txt":"RB-Musica-faltante.csv",
+                    rbsmart::djExportWishlist(rbsmart::djWishlist(self->djLearning,self->libraryTracks,self->djLibraryComplete),id==5));
+                else if(id==6){if(self->liveReference().path.empty())return;self->recordPlayingTrack(self->selected);self->search();self->status.setText("Referencia confirmada en memoria local.",juce::dontSendNotification);}
+                else if(id>=10&&id<=12){self->djProfile=id-10;self->search();}
+                else if(id==13)juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon,"Perfiles DJ de referencia",
+                    "Francis + Zelgo: 37 min, 74 ventanas; P25/mediana/P75: 75 / 101.3 / 127.3 BPM.\nDiscoteca 2025: 48 min, 96 ventanas; 96.4 / 103.6 / 128.1 BPM.\nPulso estimado del audio, puede ser mitad/doble. No se han identificado canciones ni orden de generos. Importa un TSV confirmado para aprender transiciones reales.");
+            }
+        });
+    }
+    void importDJTracklist()
+    {
+        djChooser=std::make_unique<juce::FileChooser>("Importar tracklist confirmado (TSV)",juce::File{},"*.tsv");
+        juce::Component::SafePointer<SmartMixPanel> safe(this);
+        djChooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe](const juce::FileChooser& fc){
+            if(auto* self=safe.getComponent()){
+                const auto f=fc.getResult();if(f==juce::File{})return;
+                if(!f.existsAsFile()||f.getSize()>8*1024*1024){self->status.setText("TSV no valido o mayor de 8 MB.",juce::dontSendNotification);return;}
+                auto candidate=self->djLearning;auto imported=candidate.import(f.loadFileAsString().toStdString());
+                if(!cache("dj-learning.tsv").replaceWithText(js(candidate.serialize()))){self->status.setText("No se pudo guardar el aprendizaje.",juce::dontSendNotification);return;}
+                self->djLearning=std::move(candidate);const bool saved=self->saveDJNotebook();self->search();
+                self->status.setText(juce::String(imported.added)+" nuevos | "+juce::String(imported.duplicates)+" repetidos | "+juce::String(imported.rejected)+" rechazados"+(saved?"":" | Bloc no guardado"),juce::dontSendNotification);
+            }
+        });
+    }
+    void exportDJFile(const juce::String& name,const std::string& content)
+    {
+        const auto initial=juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(name);
+        djChooser=std::make_unique<juce::FileChooser>("Guardar archivo DJ LAB",initial,"*"+initial.getFileExtension());
+        juce::Component::SafePointer<SmartMixPanel> safe(this);
+        djChooser->launchAsync(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting,
+            [safe,content](const juce::FileChooser& fc){
+                if(auto* self=safe.getComponent()){
+                    const auto f=fc.getResult();if(f==juce::File{})return;
+                    const bool ok=f.replaceWithText(js(content));self->status.setText(ok?"Guardado: "+f.getFileName():juce::String("No se pudo guardar."),juce::dontSendNotification);
+                    if(ok)f.revealToUser();
+                }
+            });
+    }
     void showLibraryCsvMenu()
     {
         const auto saved=cache("library-index.csv");
@@ -1510,7 +1608,7 @@ private:
     {
         juce::File oldSelection;
         if(setPlanner.getToggleState()&&list.getSelectedRow()>=0&&static_cast<size_t>(list.getSelectedRow())<resolvedFiles.size())oldSelection=resolvedFiles[static_cast<size_t>(list.getSelectedRow())];
-        results.clear();resolvedFiles.clear();nextReasons.clear();
+        results.clear();resolvedFiles.clear();nextReasons.clear();nextBlue.clear();
         if(enable.getToggleState())
         {
             const auto& catalog=searchCatalog();
@@ -1520,23 +1618,31 @@ private:
                 const auto seed=liveReference();
                 const auto manual=decks[selected].manualGenre.toStdString();
                 const auto text=rbsmart::isGenreQuery(manual,genreIndex)?std::string{}:manual;
-                const auto ranked=rbsmart::nextTracks(catalog,genreIndex,seed,nextModel,[&](const Hit& h){
+                rbsmart::DJOptions opts;opts.text=text;opts.related=alternatives.getToggleState();
+                if(targetGenre.getSelectedId()>1)opts.target=targetGenre.getText().toStdString();
+                opts.energy=energyChoice.getSelectedId()==2?1:(energyChoice.getSelectedId()==3?-1:0);
+                opts.length=sequenceChoice.getSelectedId()==2?3:(sequenceChoice.getSelectedId()==3?5:(sequenceChoice.getSelectedId()==4?10:1));
+                if(djProfile>0&&djProfile<=2)opts.profileBpm=rbsmart::djProfiles[djProfile-1].median;
+                const auto plan=rbsmart::djPlan(catalog,genreIndex,seed,nextModel,djLearning,opts,[&](const Hit& h){
                     return libraryByPath.find(h.path)!=libraryByPath.end();
-                },alternatives.getToggleState(),text,160);
-                for(const auto& option:ranked)
+                });
+                bool reached=rbsmart::genreIntersects(rbsmart::genreCodes(seed.genre),rbsmart::genreCodes(opts.target));
+                for(const auto& step:plan.steps)
                 {
-                    const auto& h=catalog[option.index];
-                    // Only files actually present on the selected disk. Do not
-                    // substitute a remote hit or poll all 33k file paths.
-                    const juce::File file(js(h.path));if(!file.existsAsFile())continue;
-                    results.push_back(h);resolvedFiles.push_back(file);
-                    auto reason=option.fit==rbsmart::NextFit::exact?juce::String("Mismo genero"):
-                        (option.fit==rbsmart::NextFit::partial?juce::String("Parcial, mismo genero"):
-                        (option.fit==rbsmart::NextFit::related?juce::String("Genero relacionado"):juce::String("Genero desconocido, mismo contexto")));
+                    const auto& option=step.choice;const auto& h=catalog[option.index];
+                    const juce::File file(js(h.path));if(!file.existsAsFile()){if(opts.length>1)break;continue;}
+                    results.push_back(h);resolvedFiles.push_back(file);nextBlue.push_back(step.blue);
+                    reached=reached||step.target;
+                    auto reason=step.target?juce::String("Destino "+js(opts.target)):
+                        (step.cross?juce::String("Puente "+js(h.genre)):
+                        (option.fit==rbsmart::NextFit::exact?juce::String("Mismo genero"):
+                        (option.fit==rbsmart::NextFit::partial?juce::String("Parcial, mismo genero"):juce::String("Genero por verificar"))));
+                    if(opts.length>1)reason="Paso "+juce::String(static_cast<int>(results.size()))+" | "+reason;
                     if(option.estimatedGenre)reason+=" (estimado)";
                     reason+=option.keyMatch?(option.keyExact?" | Key igual":" | Armonia"):" | Falta Key";
                     reason+=option.bpmMatch?" | BPM "+juce::String(option.tempoPercent,1)+"%":" | Falta BPM";
-                    if(option.learned>0)reason+=" | Aprendido";
+                    if(step.referenceDJ)reason+=" | DJ Learning";
+                    if(option.learned>0)reason+=" | Memoria";
                     nextReasons.push_back(reason);
                     if(results.size()>=60)break;
                 }
@@ -1549,9 +1655,12 @@ private:
                 else if(results.empty()&&(!rbsmart::hasBpm(seed.bpm)||rbsmart::key(seed.key).empty()))
                     description="Sin coincidencias | completa BPM / Key";
                 else if(results.empty())description="Sin coincidencias compatibles | revisa genero o analisis";
-                else description="SET IA | "+juce::String(static_cast<int>(results.size()))+" compatibles | "+genre;
+                else if(opts.length>1)description="Secuencia "+juce::String(static_cast<int>(results.size()))+"/"+juce::String(static_cast<int>(opts.length))+" | "+genre;
+                else description="SIGUIENTE | "+juce::String(static_cast<int>(results.size()))+" sugerencias | "+genre;
+                if(!opts.target.empty()&&!seed.path.empty())description+=reached?" | Destino alcanzable":" | Sin ruta al destino";
+                if(djProfile>0)description+=" | Perfil DJ";
                 status.setText(description,juce::dontSendNotification);
-                status.setTooltip("Solo archivos del disco seleccionado | BPM: +/-8% | Key Camelot compatible | sin repetir recientes | "+description);
+                status.setTooltip("Azul = BPM y Key compatibles con referencia actual | Pasos: respecto al anterior | +/-8% | sin repetir recientes | "+description);
 
             }
             else if(browseTop.getToggleState())
@@ -1630,8 +1739,9 @@ private:
         if(row<0||static_cast<size_t>(row)>=results.size())return;
         const auto& hit=results[static_cast<size_t>(row)];
         const bool local=static_cast<size_t>(row)<resolvedFiles.size()&&resolvedFiles[static_cast<size_t>(row)]!=juce::File{};
-        g.fillAll(sel?juce::Colour(30,70,89):(row%2?juce::Colour(25,34,47):juce::Colour(19,27,39)));
-        g.setColour(local?juce::Colour(84,211,224):juce::Colour(79,95,116));
+        const bool blue=setPlanner.getToggleState()&&local&&static_cast<size_t>(row)<nextBlue.size()&&nextBlue[static_cast<size_t>(row)];
+        g.fillAll(blue?(sel?juce::Colour(32,78,140):juce::Colour(22,45,79)):(sel?juce::Colour(30,70,89):(row%2?juce::Colour(25,34,47):juce::Colour(19,27,39))));
+        g.setColour(blue?juce::Colour(64,150,255):(local?juce::Colour(84,211,224):juce::Colour(79,95,116)));
         g.fillRoundedRectangle(4.0f,9.0f,3.0f,static_cast<float>(h-18),1.5f);
         g.setColour(juce::Colours::white);g.setFont(juce::Font(13.5f,juce::Font::bold));
         g.drawText(js(hit.title),13,3,w-115,21,juce::Justification::centredLeft,true);
@@ -1657,7 +1767,7 @@ private:
         g.setColour(juce::Colour(114,213,232));g.setFont(juce::Font(14.0f,juce::Font::bold));
         g.drawText((hit.key.empty()?juce::String("Key ?"):js(hit.key))+" | "+(hit.bpm>0?juce::String(hit.bpm,0):"?"),w-100,4,92,22,juce::Justification::centredRight,true);
         g.setColour(local?juce::Colour(114,213,232):juce::Colour(157,171,188));g.setFont(juce::Font(11.0f));
-        g.drawText(local?"EN BIBLIOTECA":"CATALOGO",w-100,29,92,18,juce::Justification::centredRight,true);
+        g.drawText(blue?"AZUL | LOCAL":(local?"EN BIBLIOTECA":"CATALOGO"),w-100,29,92,18,juce::Justification::centredRight,true);
     }
     void loadSelected(int deck)
     {

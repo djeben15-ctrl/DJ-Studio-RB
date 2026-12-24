@@ -1,4 +1,4 @@
-# RB Smart Mix — Mixxx 2.4.2 (V2.4: referencia automatica)
+# RB Smart Mix — Mixxx 2.4.2 (V2.5: DJ LAB y Smart Sequence)
 
 Esta rama conserva la biblioteca LITE, CSV y SET IA LOCAL de V2.2.
 Añade un monitor MIDI local de solo lectura para los decks A y B de Mixxx en Mac Intel
@@ -14,7 +14,7 @@ y no usa ni transmite audio.
    de mapeos del usuario de Mixxx. En Mixxx 2.4.2 para macOS, el directorio confirmado en el Mac de prueba es
    `~/Library/Containers/org.mixxx.mixxx/Data/Library/Application Support/Mixxx/controllers/`.
    En instalaciones sin contenedor, puede estar en `~/Library/Application Support/Mixxx/controllers/`.
-   Si ya funciona el mapeo V2.3.1, no necesitas reemplazarlo: V2.4 conserva el mismo protocolo. Puedes abrir la carpeta de
+   Si ya funciona el mapeo V2.3.1, no necesitas reemplazarlo: V2.5 conserva el mismo protocolo. Puedes abrir la carpeta de
    mapeos desde Preferencias > Controladores (Open User Mapping Folder), si está disponible.
    Si no existe aún, crea solo la subcarpeta `controllers`.
 3. Abre Mixxx **después** de activar Mixxx Live. En Preferencias > Controladores
@@ -64,6 +64,82 @@ y no usa ni transmite audio.
   La referencia manual sigue disponible y permanece hasta que cambia el titulo.
 - La lectura de titulo y base ocurre fuera del hilo de la interfaz, sin usar
   Internet, y reaprovecha la coincidencia mientras no cambia el titulo.
+
+## V2.5 — DJ LAB, Next Track, Genre Bridge y Smart Sequence
+
+Abre SET INTELIGENTE. Se conservan los filtros y el mapeo MIDI anterior.
+
+- **Siguiente:** hasta 60 sugerencias del disco seleccionado, sin repetir temas recientes.
+  La barra y fila azul significan BPM dentro de +/-8% y Key Camelot compatible
+  con la referencia actual (no garantizan una buena mezcla: escucha en CUE).
+  Las coincidencias parciales no son azules.
+- **Genero:** deja «actual» o selecciona un destino (Cumbia, Salsa, Merengue,
+  Reggaeton, House, etc.). Se exploran conexiones compatibles de familia musical,
+  transiciones de sets anotados y cambios directos al destino. Si no se alcanza,
+  la interfaz lo indica; nunca fuerza una mezcla incompatible.
+- **Secuencias 3/5/10:** cada paso requiere compatibilidad con el anterior y no
+  repite pistas/identidades. El azul sigue comparando con la referencia actual,
+  no con el paso anterior. Puede entregar menos pasos si faltan candidatos.
+  Búsqueda local acotada (tres rutas, cinco opciones por paso), no óptimo global.
+- **Energia:** mantener/subir/bajar según anotaciones 1–5 de ambos temas si
+  existen; en otro caso se usa la evolución del BPM como aproximación,
+  no una medición de energía acústica. Las restricciones de armonía/BPM prevalecen.
+- **DJ LAB:** selecciona un perfil de referencia, importa tracklists verificados,
+  exporta plantilla y bloc, o confirma una pista que realmente estás reproduciendo
+  para añadirla a tu memoria personal. Mixxx no registra automáticamente una
+  transición de identidad sin confirmación. «Nueva sesion» limpia recientes,
+  no borra aprendizaje guardado.
+
+### Importar referencias de DJ
+
+El archivo adjunto `DJ-LAB-tracklist.tsv` contiene solamente la cabecera; edítalo
+como texto separado por TAB (UTF-8). Una fila por tema confirmado. 
+Las columnas son `set, orden, artista, titulo, version, genero, bpm, key, energia`
+(separadas por tabuladores, no comas). `set`, `orden` (entero positivo),
+`artista` y `titulo` son obligatorios; el resto puede quedar en blanco.
+La energía es opcional (1–5). Usa un nombre distinto para cada set, orden real
+de reproducción y saltos en la numeración si desconoces temas intermedios.
+No se aprenden enlaces entre sets o a través de huecos. Reimportar no duplica
+filas: una colisión de set/orden con datos diferentes se rechaza. Para corregir
+una referencia, usa una copia revisada con nombre de set distinto o conserva una
+copia del TSV local y edítalo con la aplicación cerrada. Máximo 5000 filas.
+Solo se guarda metadata, nunca los videos ni su audio.
+
+**Perfiles incluidos (fuente: dos videos aportados, análisis agregado de audio):**
+
+| Fuente | Duracion | Ventanas de 30 s aprox. | Pulso estimado P25 / mediana / P75 |
+|---|---:|---:|---|
+| DJ Francis ft. DJ Zelgo — Megamix Variado Vol. 04 | 37:12 | 74 | 75 / 101.3 / 127.3 BPM |
+| Discoteca Mix Variado Full Bailables 2025 | 47:59 | 96 | 96.4 / 103.6 / 128.1 BPM |
+
+Seleccionar un perfil añade una preferencia suave por su pulso mediano, sin
+relajar compatibilidad. El pulso puede ser mitad/doble de los BPM reales.
+No se han identificado títulos, versiones, género por ventana ni transiciones
+de estos videos: para ello es necesario un tracklist verificado. El script
+opcional `tools/analyze_dj_profiles.py` documenta el análisis independiente
+(FFmpeg, numpy y scipy; no se instala en el Mac ni forma parte de la app).
+
+### Bloc de música faltante
+
+DJ LAB > Abrir bloc de música faltante genera y abre `musica-faltante.txt`;
+también exporta CSV y TXT. Se guarda junto a la configuración local
+(`~/Library/Application Support/RBSmartMix/`). Se deduplica por artista,
+título y versión anotada y se priorizan los temas que aparecen en varios sets.
+Al volver a analizar la carpeta se actualiza el estado automáticamente:
+«En biblioteca» es coincidencia exacta de metadatos, «No encontrado» no es
+prueba de que falte físicamente (pueden diferir las etiquetas), «Version por
+verificar» si coincide el título base pero no la edición y «Pendiente de
+escaneo» si el índice no está completo. No se descargan canciones.
+
+### Prueba de aceptación adicional
+
+1. Importar una lista confirmada, volver a importarla: ningún duplicado nuevo.
+2. Analizar el disco: revisar TXT/CSV y estado de una canción que ya está.
+3. Reproducir un tema con BPM y Key conocidos: comprobar el marcador azul.
+4. Seleccionar un género destino y 3/5/10 temas: verificar las transiciones
+   y arrastrar la primera pista a Mixxx manualmente.
+5. Cambiar referencia y comprobar que la lista y el azul se recalculan.
+6. Probar subir/bajar energía y el cambio de perfil. La compatibilidad se conserva.
 
 ## Alcance de esta prueba
 

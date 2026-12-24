@@ -30,6 +30,10 @@ jobs:
           node tests/mixxx_mapping_tests.js
           clang++ -O2 -std=c++17 -Wall -Wextra -Werror -I Source tests/mixxx_identity_tests.cpp -lsqlite3 -o /tmp/rb-mixxx-identity-tests
           /tmp/rb-mixxx-identity-tests
+      - name: Test DJ Learning, wishlist and sequence planner
+        run: |
+          clang++ -O2 -std=c++17 -Wall -Wextra -Werror -I Source tests/dj_learning_tests.cpp -o /tmp/rb-dj-learning-tests
+          /tmp/rb-dj-learning-tests
       - name: Configure independent app
         run: |
           cmake -S . -B build -DRB_SMART_MIX_ONLY=ON \
@@ -46,14 +50,14 @@ jobs:
           mkdir -p dist/RB-Smart-Mix-Universal
           cp -R "$APP_PATH" dist/RB-Smart-Mix-Universal/
           cp TUTORIAL-RB-SMART-MIX-UNIVERSAL.md Resources/CATALOG-SOURCE.md dist/RB-Smart-Mix-Universal/
-          cp README-MIXXX-LIVE.md dist/RB-Smart-Mix-Universal/
+          cp README-MIXXX-LIVE.md Resources/DJ-LAB-tracklist.tsv dist/RB-Smart-Mix-Universal/
           cp -R Resources/Mixxx dist/RB-Smart-Mix-Universal/
-          ditto -c -k --sequesterRsrc --keepParent dist/RB-Smart-Mix-Universal "dist/RB-Smart-Mix-Universal-V2.4-MIXXX-LIVE-PREVIEW-macOS-Intel.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/RB-Smart-Mix-Universal "dist/RB-Smart-Mix-Universal-V2.5-MIXXX-LIVE-PREVIEW-macOS-Intel.zip"
       - name: Upload independent ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: RB-Smart-Mix-Universal-V2.4-MIXXX-LIVE-PREVIEW-macOS-High-Sierra
-          path: dist/RB-Smart-Mix-Universal-V2.4-MIXXX-LIVE-PREVIEW-macOS-Intel.zip
+          name: RB-Smart-Mix-Universal-V2.5-MIXXX-LIVE-PREVIEW-macOS-High-Sierra
+          path: dist/RB-Smart-Mix-Universal-V2.5-MIXXX-LIVE-PREVIEW-macOS-Intel.zip
           if-no-files-found: error
           retention-days: 14
 
