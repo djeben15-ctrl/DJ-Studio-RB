@@ -106,6 +106,7 @@ target_sources(RBSmartMix
     PRIVATE
         Source/LiveAssistMain.cpp
         Source/LegacyDeckReader.mm
+        Source/MixxxTrackReader.mm
 )
 
 target_compile_definitions(RBSmartMix
@@ -124,4 +125,5 @@ target_link_libraries(RBSmartMix
         SoundTouch
         "-framework ApplicationServices"
         "-framework AppKit"
+        sqlite3
 )

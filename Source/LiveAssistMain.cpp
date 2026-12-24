@@ -5,6 +5,7 @@
 #include "SmartMixPanel.h"
 #include "LiveAssistProtocol.h"
 #include "MixxxLiveMonitor.h"
+#include "MixxxTrackReader.h"
 
 class LiveAssistRoot final : public juce::Component,
                              public juce::DragAndDropContainer,
@@ -35,6 +36,9 @@ public:
             if (isMixxx())
             {
                 mixxxMonitor.open();
+                if (mixxxRefStatus == "Sin titulo visible" && !rblegacy::permissionGranted())
+                    rblegacy::requestPermission();
+                resetMixxxIdentity();
                 updateMixxxStatus();
                 return;
             }
@@ -171,6 +175,15 @@ private:
     juce::DatagramSocket receiver, sender;
     MixxxLiveMonitor mixxxMonitor;
     bool previousMixxxMode = false;
+    rbmixxx::TitleGate mixxxGate;
+    rbmixxx::NowPlaying mixxxLastRead;
+    rbmixxx::State mixxxLatestState;
+    juce::String mixxxRefStatus = "Buscando titulo";
+    int mixxxGeneration = 0, mixxxAutoSlot = -1;
+    juce::uint32 mixxxLastPoll = 0;
+    bool mixxxPending = false, mixxxManual = false;
+    std::string mixxxManualTitle, mixxxAppliedTitle, mixxxAppliedPath;
+    bool mixxxAppliedWasFallback=false;
     juce::ThreadPool scanPool{ 1 }, legacyPool{ 1 };
     std::map<juce::String, juce::File> legacyFiles;
     std::array<juce::String,2> legacyLastNames;
@@ -207,6 +220,8 @@ private:
             panel.clearLegacyDeck(0);
             panel.clearLegacyDeck(1);
             mixxxMonitor.reset();
+            resetMixxxIdentity();
+            if (isMixxx()) panel.activateMixxxPlanner();
         }
         previousMixxxMode = isMixxx();
         permissionButton.setButtonText(isMixxx() ? "Reintentar" : "Permiso");
@@ -237,6 +252,13 @@ private:
         {
             modeChoice.setSelectedId(2, juce::dontSendNotification);
             modeChanged();
+        }
+        if (isMixxx())
+        {
+            clearMixxxAuto();
+            mixxxManual=true;
+            mixxxManualTitle=mixxxGate.previous;
+            mixxxRefStatus="Ref. manual";
         }
         panel.setManualReference(file);
         if (!isMixxx())
@@ -300,6 +322,151 @@ private:
         }
     }
 
+    void clearMixxxAuto()
+    {
+        if (mixxxAutoSlot >= 0) panel.clearLegacyDeck(mixxxAutoSlot);
+        mixxxAutoSlot = -1;
+        mixxxAppliedTitle.clear();
+        mixxxAppliedPath.clear();
+        mixxxAppliedWasFallback=false;
+    }
+    void resetMixxxIdentity()
+    {
+        clearMixxxAuto();
+        ++mixxxGeneration;
+        mixxxGate = {};
+        mixxxLastRead = {};
+        mixxxLatestState = {};
+        mixxxManual = false;
+        mixxxManualTitle.clear();
+        mixxxRefStatus = "Buscando titulo";
+        mixxxLastPoll = 0;
+    }
+    void updateMixxxIdentity(const rbmixxx::State& state)
+    {
+        mixxxLatestState = state;
+        const auto now = juce::Time::getMillisecondCounter();
+        const auto& a = state.frame.decks[0];
+        const auto& b = state.frame.decks[1];
+        const int playing = (a.playing ? 1 : 0) | (b.playing ? 2 : 0);
+        // New PLAY or loaded-state changes invalidate the old title until
+        // Mixxx's native now-playing window title has had time to update.
+        const int signature = playing == 0 ? 0 : playing | (a.loaded ? 4 : 0) | (b.loaded ? 8 : 0);
+        if (mixxxGate.update(signature, now))
+        {
+            ++mixxxGeneration;
+            mixxxLastRead = {};
+            if (!mixxxManual) clearMixxxAuto();
+            mixxxRefStatus = mixxxManual ? "Ref. manual" : (playing ? "Buscando titulo" : "Sin PLAY");
+        }
+        if (!mixxxGate.eligible(now) || mixxxPending || (mixxxLastPoll != 0 && now - mixxxLastPoll < 850u))
+            return;
+        mixxxLastPoll = now;
+        mixxxPending = true;
+        const int generation = mixxxGeneration;
+        auto cached = mixxxLastRead;
+        juce::Component::SafePointer<LiveAssistRoot> safe(this);
+        // Native window metadata and read-only SQLite lookup stay off the UI thread.
+        legacyPool.addJob(std::function<void()>([safe, generation, cached=std::move(cached)] {
+            auto read = rbmixxx::readNowPlaying(cached.info, cached.identity);
+            juce::MessageManager::callAsync([safe,generation,read=std::move(read)] {
+                if (auto* self=safe.getComponent())
+                {
+                    self->mixxxPending=false;
+                    if (self->isMixxx() && generation == self->mixxxGeneration)
+                        self->applyMixxxIdentity(read);
+                }
+            });
+        }));
+    }
+    juce::File exactMixxxFilename(const std::string& info) const
+    {
+        const auto name=juce::String::fromUTF8(info.c_str());
+        if (name.isEmpty()) return {};
+        juce::File found;
+        bool ambiguous=false;
+        // Only the already scanned local folder; exact name or stem, no fuzzy lookup.
+        const auto check=[&](const juce::String& candidate) {
+            const auto it=legacyFiles.find(candidate.toLowerCase());
+            if(it==legacyFiles.end()) return;
+            const auto& file=it->second;
+            if(file==juce::File{}) { ambiguous=true; return; }
+            if(file.getFileName()!=name && file.getFileNameWithoutExtension()!=name) return;
+            if(found!=juce::File{} && found!=file) ambiguous=true;
+            found=file;
+        };
+        check(name);
+        for(const auto* ext:{".mp3",".wav",".aif",".aiff",".flac",".ogg",".m4a"}) check(name+ext);
+        return ambiguous ? juce::File{} : found;
+    }
+    void applyMixxxIdentity(const rbmixxx::NowPlaying& read)
+    {
+        const auto now = juce::Time::getMillisecondCounter();
+        mixxxLastRead = read;
+        const bool stable = mixxxGate.sample(read.info, now);
+        if (!mixxxManual && mixxxAutoSlot >= 0 && mixxxAppliedTitle != read.info)
+        {
+            clearMixxxAuto();
+            mixxxRefStatus = "Verificando titulo";
+        }
+        if (!stable) return;
+        if (mixxxManual)
+        {
+            if (mixxxManualTitle.empty()) mixxxManualTitle=read.info;
+            if (read.info.empty() || read.info == mixxxManualTitle) return;
+            mixxxManual=false;
+        }
+        if (read.info.empty())
+        {
+            mixxxRefStatus = read.running ? "Sin titulo visible" : "Abre Mixxx";
+            return;
+        }
+        auto identity=read.identity;
+        bool filenameFallback=false;
+        if (identity.path.empty() && !identity.ambiguous)
+        {
+            const auto match=exactMixxxFilename(read.info);
+            if (audioFile(match))
+            {
+                identity.path=match.getFullPathName().toStdString();
+                identity.title=match.getFileNameWithoutExtension().toStdString();
+                filenameFallback=true;
+            }
+        }
+        if (identity.path.empty())
+        {
+            clearMixxxAuto();
+            mixxxRefStatus = identity.ambiguous ? "Titulo ambiguo"
+                : (!read.databaseFound ? "BD Mixxx no encontrada" : "Pista no localizada");
+            return;
+        }
+        const auto path = juce::String::fromUTF8(identity.path.c_str());
+        if (!juce::File::isAbsolutePath(path)) { clearMixxxAuto(); mixxxRefStatus = "Ruta no valida"; return; }
+        const juce::File file(path);
+        if (!audioFile(file)) { clearMixxxAuto(); mixxxRefStatus = "Archivo no disponible"; return; }
+        const auto& a = mixxxLatestState.frame.decks[0];
+        const auto& b = mixxxLatestState.frame.decks[1];
+        if (!a.playing && !b.playing) return;
+        // The native title is Mixxx's currently dominant track; it does not
+        // supply a deck identifier, and CUE or crossfades may affect it.
+        // Keep the reference neutral even with a single latched PLAY.
+        constexpr int slot = 0;
+        if (mixxxAutoSlot == slot && mixxxAppliedPath == identity.path
+                && mixxxAppliedTitle == read.info && mixxxAppliedWasFallback == filenameFallback) return;
+        clearMixxxAuto();
+        juce::StringPairArray metadata;
+        const auto utf8 = [](const std::string& v) { return juce::String::fromUTF8(v.c_str()); };
+        metadata.set("artist", utf8(identity.artist));
+        metadata.set("title", utf8(identity.title));
+        metadata.set("year", utf8(identity.year));
+        metadata.set("genre", utf8(identity.genre));
+        const int key = identity.key;
+        if (key >= 1 && key <= 24) metadata.set("initialkey", rbmixxx::camelot(key));
+        panel.trackLoadedFromFile(slot,file,identity.bpm,metadata,true);
+        mixxxAutoSlot=slot;
+        mixxxAppliedTitle=read.info; mixxxAppliedPath=identity.path; mixxxAppliedWasFallback=filenameFallback;
+        mixxxRefStatus=filenameFallback ? "Ref. AUTO nombre" : "Ref. AUTO MIX";
+    }
     void updateMixxxStatus()
     {
         const auto live = mixxxMonitor.snapshot();
@@ -307,6 +474,7 @@ private:
         using Transport = MixxxLiveMonitor::Transport;
         if (live.transport == Transport::none)
         {
+            updateMixxxIdentity(rbmixxx::State{});
             connection.setText(live.midiMessages > 0 ? "Mixxx | MIDI sin trama valida"
                 : (!mixxxMonitor.ready() ? "Mixxx | Puerto no disponible" : "Mixxx | Esperando datos"),
                 juce::dontSendNotification);
@@ -314,6 +482,7 @@ private:
                 : "Sin latido RB | Revisa mapeo y log", juce::dontSendNotification);
             return;
         }
+        updateMixxxIdentity(state);
         const auto name = [](const rbmixxx::Deck& deck) -> juce::String {
             return !deck.loaded ? "VACIO" : (deck.playing ? "PLAY" : "PAUSA");
         };
@@ -331,10 +500,7 @@ private:
         const juce::String active = state.active >= 0
             ? (state.active == 0 ? "A" : "B") : (a.playing && b.playing ? "A+B" : "--");
         dropHint.setText("AUTO " + active + " | A " + metrics(a) + " | B " + metrics(b)
-                         + " | Ref. manual", juce::dontSendNotification);
-        // This first phase has no verified track identity from the 2.4.2 API.
-        // Do NOT call deckActivated(..., true) or claim confirmed playback of a
-        // manual reference; that would teach the recommender incorrect history.
+                         + " | " + mixxxRefStatus, juce::dontSendNotification);
     }
 
     void queryLegacy()
@@ -565,7 +731,7 @@ class LiveAssistApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "RB Smart Mix Universal"; }
-    const juce::String getApplicationVersion() override { return "2.3.1-mixxx-preview"; }
+    const juce::String getApplicationVersion() override { return "2.4.0-mixxx-preview"; }
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
 

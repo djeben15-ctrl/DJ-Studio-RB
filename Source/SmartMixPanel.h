@@ -187,9 +187,17 @@ public:
         networkPool.removeAllJobs(true,12000);
     }
     bool isSmartEnabled() const {return enable.getToggleState();}
+    void activateMixxxPlanner()
+    {
+        // Enter local SET mode by default, but respect an explicitly disabled assistant.
+        // The user can return to the original filters at any time.
+        if (enable.getToggleState() && !setPlanner.getToggleState() && setPlanner.onClick)
+            setPlanner.onClick();
+    }
     void trackLoaded(int deck,const juce::File& file,std::shared_ptr<Audio> audio,
                      double rate,double bpm,const juce::StringPairArray& metadata)
     {
+        neutralDeck[deck]=false;
         auto& d=decks[deck]; ++d.serial; d.file=file;d.audio=std::move(audio);d.rate=rate;d.bpm=bpm;
         d.artist=metadata.getValue("artist",{}); d.title=metadata.getValue("title",{});d.genre=metadata.getValue("genre",{});
         d.year=metadata.getValue("date",metadata.getValue("year",{})).substring(0,4);
@@ -203,10 +211,11 @@ public:
         if(selected==deck) {startAnalysis(deck);showReference();maybeLookupRelease(deck);}
     }
     void trackLoadedFromFile(int deck, const juce::File& file, double bpm,
-                             const juce::StringPairArray& metadata = juce::StringPairArray())
+                             const juce::StringPairArray& metadata = juce::StringPairArray(), bool neutralMixxxDeck = false)
     {
         if (deck < 0 || deck > 1 || !file.existsAsFile())
             return;
+        neutralDeck[deck]=neutralMixxxDeck;
         auto& d = decks[deck];
         ++d.serial;
         d.file = file;
@@ -252,6 +261,7 @@ public:
     void clearLegacyDeck(int deck)
     {
         if (deck<0 || deck>1) return;
+        neutralDeck[deck]=false;
         const int serial=decks[deck].serial+1;
         decks[deck]=Deck{};
         decks[deck].serial=serial; analysisTokens[deck]->store(serial);
@@ -362,6 +372,7 @@ private:
     std::shared_ptr<std::atomic<int>> verificationToken=std::make_shared<std::atomic<int>>(0);
     std::vector<juce::File> resolvedFiles;
     std::array<Deck,2> decks;
+    std::array<bool,2> neutralDeck{};
     int selected=0,lastActive=0,downloadGeneration=0,lastPlayedDeck=-1,lastPlayedSerial=-1;
     bool busy=false,settingsOpen=false;
     std::shared_ptr<std::atomic<int>> netToken=std::make_shared<std::atomic<int>>(0);
@@ -1425,7 +1436,7 @@ private:
         juce::String name=d.title.isNotEmpty()?d.title:(d.file.existsAsFile()?d.file.getFileNameWithoutExtension():"Busqueda manual / Carga una cancion");
         if(d.artist.isNotEmpty()) name=d.artist+" | "+name;
         trackName.setText(name,juce::dontSendNotification);
-        reference.setText(juce::String(selected==0?"A":"B")+" | "+(y.isNotEmpty()?y+" "+yearSource:"Anio ?")
+        reference.setText(juce::String(neutralDeck[selected]?"MIX":(selected==0?"A":"B"))+" | "+(y.isNotEmpty()?y+" "+yearSource:"Anio ?")
             +" | "+(code.isNotEmpty()?code:"Key ?")+" | "+
             (d.bpm>0?juce::String(d.bpm,0)+" BPM":"BPM ?")+(d.pending?" | analizando":""),juce::dontSendNotification);
         reference.setTooltip("Anio: "+yearSource+" | Key: "+keySource);

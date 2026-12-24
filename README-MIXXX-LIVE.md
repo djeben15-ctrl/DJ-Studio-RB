@@ -1,4 +1,4 @@
-# RB Smart Mix — Mixxx 2.4.2 (V2.3.1: prueba de conexion)
+# RB Smart Mix — Mixxx 2.4.2 (V2.4: referencia automatica)
 
 Esta rama conserva la biblioteca LITE, CSV y SET IA LOCAL de V2.2.
 Añade un monitor MIDI local de solo lectura para los decks A y B de Mixxx en Mac Intel
@@ -14,7 +14,7 @@ y no usa ni transmite audio.
    de mapeos del usuario de Mixxx. En Mixxx 2.4.2 para macOS, el directorio confirmado en el Mac de prueba es
    `~/Library/Containers/org.mixxx.mixxx/Data/Library/Application Support/Mixxx/controllers/`.
    En instalaciones sin contenedor, puede estar en `~/Library/Application Support/Mixxx/controllers/`.
-   Reemplaza los dos archivos de RB Smart Mix Live si ya los instalaste. Puedes abrir la carpeta de
+   Si ya funciona el mapeo V2.3.1, no necesitas reemplazarlo: V2.4 conserva el mismo protocolo. Puedes abrir la carpeta de
    mapeos desde Preferencias > Controladores (Open User Mapping Folder), si está disponible.
    Si no existe aún, crea solo la subcarpeta `controllers`.
 3. Abre Mixxx **después** de activar Mixxx Live. En Preferencias > Controladores
@@ -40,16 +40,39 @@ y no usa ni transmite audio.
   distingue la recepcion de mensajes sin formato reconocido. Si persiste, enviar
   las lineas con RB SMART MIX LIVE o RBMIXLIVE1 del registro, no la biblioteca completa.
 
+## Referencia automatica V2.4 (prueba)
+    
+- V2.4 lee exclusivamente el titulo de la ventana principal de Mixxx, no capturas
+  de pantalla ni audio. El titulo nativo representa la pista principal segun
+  PlayerInfo de Mixxx (volumen/crossfader), y puede tardar dos segundos en cambiar.
+- Se contrasta el texto exacto con la base local mixxxdb.sqlite, abierta en modo
+  solo lectura. No se modifican pistas, etiquetas ni base de datos de Mixxx.
+  Si hay duplicados o no existe el archivo local, no se asigna una referencia.
+  Si la base aun no tiene la pista, se intenta un nombre de archivo o nombre
+  sin extension exactamente igual y unico en la carpeta ya analizada.
+  En ese caso se muestra Ref. AUTO nombre (coincidencia por nombre).
+- Con PLAY, el titulo se confirma con dos lecturas y se carga automaticamente
+  como referencia MIX de la biblioteca, sin atribuirlo a un deck ni aprender
+  transiciones no confirmadas. El titulo nativo puede depender del CUE y del
+  crossfader; la telemetria MIDI A/B conserva BPM y Key efectivos por deck.
+  La referencia de recomendaciones usa BPM/Key de la ficha local. Al entrar
+  en Mixxx Live se abre SET INTELIGENTE local si el asistente esta activo;
+  los filtros anteriores permanecen accesibles.
+- Selecciona AUTO en el panel. Espera unos 3–4 segundos al cambiar de PLAY.
+  Si dice "Sin titulo visible", pulsa Reintentar para solicitar Accesibilidad
+  cuando haga falta; el lector alternativo solo consulta el titulo de Mixxx.
+  La referencia manual sigue disponible y permanece hasta que cambia el titulo.
+- La lectura de titulo y base ocurre fuera del hilo de la interfaz, sin usar
+  Internet, y reaprovecha la coincidencia mientras no cambia el titulo.
+
 ## Alcance de esta prueba
 
 - Se lee `play_latched`, por lo que una vista previa de CUE no debería contarse como PLAY.
 - Se leen `track_loaded`, `file_bpm`, `bpm`, `file_key` y `key`. La interfaz muestra
   BPM/clave efectivos, no inventa valores si faltan. PLAY no implica que el canal se oiga
   (el crossfader y el volumen pueden estar cerrados).
-- La API de control de 2.4.2 no ofrece identidad textual del archivo. Las sugerencias
-  de SET IA siguen usando una referencia **manual** (Abrir referencia o arrastrar)
-  mientras buscamos un mecanismo fiable para detectar título, artista y ruta.
-  No se registra esa referencia como reproducción confirmada ni se carga audio en Mixxx.
+- La API MIDI de 2.4.2 no ofrece identidad textual del archivo; por eso V2.4 usa
+  el titulo nativo y la base local en modo de solo lectura. No carga audio en Mixxx.
 - El modo Automático (para DJ Studio RB) y Universal permanecen disponibles.
 - No se deben probar funciones nuevas por primera vez en una sesión en vivo.
 
