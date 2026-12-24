@@ -4,6 +4,7 @@
 #include "LegacyDeckReader.h"
 #include "SmartMixPanel.h"
 #include "LiveAssistProtocol.h"
+#include "MixxxLiveMonitor.h"
 
 class LiveAssistRoot final : public juce::Component,
                              public juce::DragAndDropContainer,
@@ -22,6 +23,7 @@ public:
 
         modeChoice.addItem("Automatico", 1);
         modeChoice.addItem("Universal", 2);
+        modeChoice.addItem("Mixxx Live", 3);
         modeChoice.setSelectedId(1, juce::dontSendNotification);
         modeChoice.onChange = [this] { modeChanged(); };
         libraryButton.setButtonText("ANALIZAR CARPETA");
@@ -30,6 +32,12 @@ public:
         permissionButton.setButtonText("Permiso");
         permissionButton.setTooltip("Autorizar lectura del mezclador mediante Accesibilidad de macOS");
         permissionButton.onClick = [this] {
+            if (isMixxx())
+            {
+                mixxxMonitor.open();
+                updateMixxxStatus();
+                return;
+            }
             rblegacy::requestPermission();
             connection.setText("Autoriza Smart Mix en Accesibilidad", juce::dontSendNotification);
         };
@@ -161,6 +169,8 @@ private:
     juce::ToggleButton pin;
     juce::Label connection, dropHint;
     juce::DatagramSocket receiver, sender;
+    MixxxLiveMonitor mixxxMonitor;
+    bool previousMixxxMode = false;
     juce::ThreadPool scanPool{ 1 }, legacyPool{ 1 };
     std::map<juce::String, juce::File> legacyFiles;
     std::array<juce::String,2> legacyLastNames;
@@ -176,6 +186,7 @@ private:
     std::array<juce::String, 2> lastTrackSignature;
 
     bool isAutomatic() const { return modeChoice.getSelectedId() == 1; }
+    bool isMixxx() const { return modeChoice.getSelectedId() == 3; }
     static bool audioFile(const juce::File& f)
     {
         const auto ext = f.getFileExtension().toLowerCase();
@@ -190,7 +201,26 @@ private:
         legacyLastNames = {}; legacyPlaying = {}; legacyActive = -1; legacyTicks = 40;
         playbackDeck=-1;playbackSeen=0;connectedPlaying={};
         panel.setDirectLoadAvailable(false);
-        if (isAutomatic())
+        if (isMixxx() != previousMixxxMode)
+        {
+            // Old deck identity is not evidence that Mixxx plays that file.
+            panel.clearLegacyDeck(0);
+            panel.clearLegacyDeck(1);
+            mixxxMonitor.reset();
+        }
+        previousMixxxMode = isMixxx();
+        permissionButton.setButtonText(isMixxx() ? "Reintentar" : "Permiso");
+        permissionButton.setTooltip(isMixxx()
+            ? "Crear el puerto MIDI virtual si no esta disponible"
+            : "Autorizar lectura del mezclador mediante Accesibilidad de macOS");
+        dropHint.setText("Suelta una cancion aqui | arrastra una sugerencia al plato",
+                         juce::dontSendNotification);
+        if (isMixxx())
+        {
+            mixxxMonitor.open();
+            updateMixxxStatus();
+        }
+        else if (isAutomatic())
         {
             connection.setText(receiverReady ? "Buscando DJ Studio RB..." : "Puerto ocupado | usa Universal",
                                juce::dontSendNotification);
@@ -209,7 +239,8 @@ private:
             modeChanged();
         }
         panel.setManualReference(file);
-        connection.setText("Universal | referencia local", juce::dontSendNotification);
+        if (!isMixxx())
+            connection.setText("Universal | referencia local", juce::dontSendNotification);
     }
 
     void sendMessage(const juce::var& message)
@@ -244,6 +275,11 @@ private:
     void timerCallback() override
     {
         pollMessages();
+        if (isMixxx())
+        {
+            updateMixxxStatus();
+            return;
+        }
         if (!isAutomatic()) return;
         if (connected && juce::Time::getMillisecondCounter() - lastSeen > 7500u)
         {
@@ -262,6 +298,42 @@ private:
             sendHello();
             
         }
+    }
+
+    void updateMixxxStatus()
+    {
+        const auto state = mixxxMonitor.snapshot();
+        if (!mixxxMonitor.ready())
+        {
+            connection.setText("Mixxx | Puerto no disponible", juce::dontSendNotification);
+            dropHint.setText("Pulsa Reintentar | referencia manual", juce::dontSendNotification);
+            return;
+        }
+        if (!state.fresh(juce::Time::getMillisecondCounter()))
+        {
+            connection.setText("Mixxx | Esperando datos MIDI", juce::dontSendNotification);
+            dropHint.setText("Activa RB Smart Mix Live en Mixxx | Ref. manual", juce::dontSendNotification);
+            return;
+        }
+        const auto name = [](const rbmixxx::Deck& deck) -> juce::String {
+            return !deck.loaded ? "VACIO" : (deck.playing ? "PLAY" : "PAUSA");
+        };
+        const auto metrics = [](const rbmixxx::Deck& deck) -> juce::String {
+            if (!deck.loaded) return "-- / ?";
+            const juce::String bpm = deck.liveBpm10 > 0
+                ? juce::String(deck.liveBpm10 / 10.0, 1) : "--";
+            return bpm + "/" + juce::String(rbmixxx::camelot(deck.liveKey));
+        };
+        const auto& a = state.frame.decks[0];
+        const auto& b = state.frame.decks[1];
+        connection.setText("Mixxx | A " + name(a) + " B " + name(b), juce::dontSendNotification);
+        const juce::String active = state.active >= 0
+            ? (state.active == 0 ? "A" : "B") : (a.playing && b.playing ? "A+B" : "--");
+        dropHint.setText("AUTO " + active + " | A " + metrics(a) + " | B " + metrics(b)
+                         + " | Ref. manual", juce::dontSendNotification);
+        // This first phase has no verified track identity from the 2.4.2 API.
+        // Do NOT call deckActivated(..., true) or claim confirmed playback of a
+        // manual reference; that would teach the recommender incorrect history.
     }
 
     void queryLegacy()
@@ -492,7 +564,7 @@ class LiveAssistApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "RB Smart Mix Universal"; }
-    const juce::String getApplicationVersion() override { return "2.2.0"; }
+    const juce::String getApplicationVersion() override { return "2.3.0-mixxx-preview"; }
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
 

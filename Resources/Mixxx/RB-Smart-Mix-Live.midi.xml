@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MixxxMIDIPreset schemaVersion="1" mixxxVersion="2.4.2">
+  <info>
+    <name>RB Smart Mix Live (solo lectura)</name>
+    <author>DJ Studio RB</author>
+    <description>Envia estado de los decks al puerto virtual local de RB Smart Mix. No modifica controles ni reproduce audio.</description>
+  </info>
+  <controller id="RB Smart Mix Live">
+    <scriptfiles>
+      <file filename="RB-Smart-Mix-Live-scripts.js" functionprefix="RBSmartMixLive"/>
+    </scriptfiles>
+    <controls/>
+    <outputs/>
+  </controller>
+</MixxxMIDIPreset>

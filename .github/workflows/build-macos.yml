@@ -2,13 +2,14 @@ name: Build RB Smart Mix Universal for macOS High Sierra
 on:
   workflow_dispatch:
   push:
-    branches: [smart-mix-universal]
+    branches: [smart-mix-universal, smart-mix-mixxx-242]
     paths:
       - 'Source/**'
       - 'tests/**'
       - 'Resources/**'
       - 'CMakeLists.txt'
       - 'TUTORIAL-RB-SMART-MIX-UNIVERSAL.md'
+      - 'README-MIXXX-LIVE.md'
       - '.github/workflows/build-macos.yml'
 permissions:
   contents: read
@@ -22,6 +23,11 @@ jobs:
         run: |
           clang++ -O2 -std=c++17 -Wall -Wextra -I Source tests/smart_mix_tests.cpp -o /tmp/rb-smart-mix-tests
           /tmp/rb-smart-mix-tests Resources/billboard_hits.csv Resources/spotify_release_hits.csv
+      - name: Test Mixxx Live protocol and controller mapping
+        run: |
+          clang++ -O2 -std=c++17 -Wall -Wextra -Werror -I Source tests/mixxx_live_tests.cpp -o /tmp/rb-mixxx-live-tests
+          /tmp/rb-mixxx-live-tests
+          node tests/mixxx_mapping_tests.js
       - name: Configure independent app
         run: |
           cmake -S . -B build -DRB_SMART_MIX_ONLY=ON \
@@ -38,12 +44,14 @@ jobs:
           mkdir -p dist/RB-Smart-Mix-Universal
           cp -R "$APP_PATH" dist/RB-Smart-Mix-Universal/
           cp TUTORIAL-RB-SMART-MIX-UNIVERSAL.md Resources/CATALOG-SOURCE.md dist/RB-Smart-Mix-Universal/
-          ditto -c -k --sequesterRsrc --keepParent dist/RB-Smart-Mix-Universal "dist/RB-Smart-Mix-Universal-V2.2-SET-IA-LOCAL-macOS-Intel.zip"
+          cp README-MIXXX-LIVE.md dist/RB-Smart-Mix-Universal/
+          cp -R Resources/Mixxx dist/RB-Smart-Mix-Universal/
+          ditto -c -k --sequesterRsrc --keepParent dist/RB-Smart-Mix-Universal "dist/RB-Smart-Mix-Universal-V2.3-MIXXX-LIVE-PREVIEW-macOS-Intel.zip"
       - name: Upload independent ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: RB-Smart-Mix-Universal-V2.2-SET-IA-LOCAL-macOS-High-Sierra
-          path: dist/RB-Smart-Mix-Universal-V2.2-SET-IA-LOCAL-macOS-Intel.zip
+          name: RB-Smart-Mix-Universal-V2.3-MIXXX-LIVE-PREVIEW-macOS-High-Sierra
+          path: dist/RB-Smart-Mix-Universal-V2.3-MIXXX-LIVE-PREVIEW-macOS-Intel.zip
           if-no-files-found: error
           retention-days: 14
 
