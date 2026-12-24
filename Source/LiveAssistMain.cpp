@@ -302,17 +302,16 @@ private:
 
     void updateMixxxStatus()
     {
-        const auto state = mixxxMonitor.snapshot();
-        if (!mixxxMonitor.ready())
+        const auto live = mixxxMonitor.snapshot();
+        const auto& state = live.state;
+        using Transport = MixxxLiveMonitor::Transport;
+        if (live.transport == Transport::none)
         {
-            connection.setText("Mixxx | Puerto no disponible", juce::dontSendNotification);
-            dropHint.setText("Pulsa Reintentar | referencia manual", juce::dontSendNotification);
-            return;
-        }
-        if (!state.fresh(juce::Time::getMillisecondCounter()))
-        {
-            connection.setText("Mixxx | Esperando datos MIDI", juce::dontSendNotification);
-            dropHint.setText("Activa RB Smart Mix Live en Mixxx | Ref. manual", juce::dontSendNotification);
+            connection.setText(live.midiMessages > 0 ? "Mixxx | MIDI sin trama valida"
+                : (!mixxxMonitor.ready() ? "Mixxx | Puerto no disponible" : "Mixxx | Esperando datos"),
+                juce::dontSendNotification);
+            dropHint.setText(live.logFound ? "Sin latido RB | Activa mapeo V2.3.1"
+                : "Sin latido RB | Revisa mapeo y log", juce::dontSendNotification);
             return;
         }
         const auto name = [](const rbmixxx::Deck& deck) -> juce::String {
@@ -326,7 +325,9 @@ private:
         };
         const auto& a = state.frame.decks[0];
         const auto& b = state.frame.decks[1];
-        connection.setText("Mixxx | A " + name(a) + " B " + name(b), juce::dontSendNotification);
+        const juce::String source = live.transport == Transport::log ? "LOG"
+            : (live.transport == Transport::cc ? "CC" : "MIDI");
+        connection.setText(source + " | A " + name(a) + " B " + name(b), juce::dontSendNotification);
         const juce::String active = state.active >= 0
             ? (state.active == 0 ? "A" : "B") : (a.playing && b.playing ? "A+B" : "--");
         dropHint.setText("AUTO " + active + " | A " + metrics(a) + " | B " + metrics(b)
@@ -564,7 +565,7 @@ class LiveAssistApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "RB Smart Mix Universal"; }
-    const juce::String getApplicationVersion() override { return "2.3.0-mixxx-preview"; }
+    const juce::String getApplicationVersion() override { return "2.3.1-mixxx-preview"; }
     void initialise(const juce::String&) override { window.reset(new MainWindow()); }
     void shutdown() override { window = nullptr; }
 

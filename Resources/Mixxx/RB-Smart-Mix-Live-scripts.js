@@ -3,6 +3,8 @@
 var RBSmartMixLive = {
     timer: 0,
     connections: [],
+    lastLog: 0,
+    lastLoggedPayload: "",
 
     // Unknown/unavailable values are transmitted as zero, not guessed.
     bpm10: function(value) {
@@ -25,14 +27,37 @@ var RBSmartMixLive = {
             liveBpm & 127, (liveBpm >> 7) & 127,
             RBSmartMixLive.key(engine.getValue(group, "file_key")), RBSmartMixLive.key(engine.getValue(group, "key"))];
     },
+    log: function(message) {
+        // Logging must never prevent either MIDI transport.
+        try { console.warn(message); } catch (ignored) {}
+    },
     send: function() {
-        var packet = [0xF0, 0x7D, 0x52, 0x42, 1]
-            .concat(RBSmartMixLive.deck("[Channel1]"), RBSmartMixLive.deck("[Channel2]"), [0xF7]);
-        midi.sendSysexMsg(packet, packet.length);
+        var payload = [0x7D, 0x52, 0x42, 1]
+            .concat(RBSmartMixLive.deck("[Channel1]"), RBSmartMixLive.deck("[Channel2]"));
+        var self = RBSmartMixLive;
+        // Independent local fallback and diagnostic; at most one line per second
+        // unless PLAY/metadata changes. No titles, paths or audio.
+        var hex = payload.map(function(n) { return ("0" + n.toString(16)).slice(-2); }).join("");
+        var now = Date.now();
+        if (hex !== self.lastLoggedPayload || now - self.lastLog >= 1000) {
+            self.lastLog = now;
+            self.lastLoggedPayload = hex;
+            self.log("RBMIXLIVE1:" + now + ":" + hex);
+        }
+        // Short CC frames avoid relying on SysEx support in the MIDI driver.
+        try {
+            for (var i = 0; i < payload.length; ++i)
+                midi.sendShortMsg(0xBF, 100 + i, payload[i]);
+        } catch (ignored) {}
+        var packet = [0xF0].concat(payload, [0xF7]);
+        try { midi.sendSysexMsg(packet, packet.length); } catch (ignored) {}
     },
     init: function() {
         RBSmartMixLive.shutdown();
         var self = RBSmartMixLive;
+        self.lastLog = 0;
+        self.lastLoggedPayload = "";
+        self.log("RB SMART MIX LIVE 2.3.1 iniciado");
         var send = function() { self.send(); };
         ["[Channel1]", "[Channel2]"].forEach(function(group) {
             ["play_latched", "track_loaded"].forEach(function(control) {

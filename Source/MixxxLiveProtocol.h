@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace rbmixxx
 {
@@ -55,6 +56,73 @@ inline bool decode(const unsigned char* bytes, std::size_t size, Frame& result)
     return true;
 }
 
+// Conventional 3-byte CC messages provide an alternative to SysEx on CoreMIDI.
+// A complete ordered frame is required, including the same protocol signature.
+struct CcDecoder
+{
+    std::array<unsigned char, payloadSize> bytes{};
+    std::size_t next = 0;
+    bool accept(int channel, int controller, int value, Frame& frame)
+    {
+        if (channel != 16 || controller < 100 || controller >= 100 + int(payloadSize))
+            return false;
+        if (controller == 100) next = 0;
+        if (value < 0 || value > 127 || controller != 100 + int(next))
+        {
+            next = 0;
+            return false;
+        }
+        bytes[next++] = static_cast<unsigned char>(value);
+        if (next != payloadSize) return false;
+        next = 0;
+        return decode(bytes.data(), bytes.size(), frame);
+    }
+};
+
+constexpr std::uint32_t logTimeoutMs = 3000;
+struct LogFrame
+{
+    Frame frame;
+    std::int64_t timestamp = 0;
+};
+
+// Only explicitly tagged numeric telemetry is consumed, never track paths or titles.
+inline bool decodeLog(std::string_view tail, std::int64_t now, LogFrame& result)
+{
+    constexpr std::string_view tag = "RBMIXLIVE1:";
+    const auto pos = tail.rfind(tag);
+    if (pos == std::string_view::npos) return false;
+    auto data = tail.substr(pos + tag.size());
+    constexpr std::size_t len = 14 + 2 * payloadSize;
+    if (data.size() <= len || data[13] != ':'
+        || (data[len] != '\n' && data[len] != '\r' && data[len] != '"' && data[len] != ' '))
+        return false;
+    std::int64_t stamp = 0;
+    for (std::size_t i = 0; i < 13; ++i)
+    {
+        if (data[i] < '0' || data[i] > '9') return false;
+        stamp = stamp * 10 + data[i] - '0';
+    }
+    if (stamp > now || now - stamp >= logTimeoutMs) return false;
+    const auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    std::array<unsigned char, payloadSize> bytes{};
+    for (std::size_t i = 0; i < payloadSize; ++i)
+    {
+        const int a = hex(data[14 + 2 * i]), b = hex(data[15 + 2 * i]);
+        if (a < 0 || b < 0) return false;
+        bytes[i] = static_cast<unsigned char>(a * 16 + b);
+    }
+    Frame parsed;
+    if (!decode(bytes.data(), bytes.size(), parsed)) return false;
+    result = {parsed, stamp};
+    return true;
+}
+
 // Source: mixxx 2.4.2 src/proto/keys.proto. Numeric order is chromatic,
 // not Camelot order. Never display an invalid value as a real key.
 inline const char* camelot(int key)
@@ -73,14 +141,14 @@ struct State
     std::uint32_t lastSeen = 0;
     bool received = false;
 
-    bool fresh(std::uint32_t now) const
+    bool fresh(std::uint32_t now, std::uint32_t timeout = timeoutMs) const
     {
-        return received && (now - lastSeen) < timeoutMs;
+        return received && (now - lastSeen) < timeout;
     }
 
-    void accept(const Frame& next, std::uint32_t now)
+    void accept(const Frame& next, std::uint32_t now, std::uint32_t timeout = timeoutMs)
     {
-        if (!fresh(now))
+        if (!fresh(now, timeout))
             *this = State{};
         const bool a = next.decks[0].playing, b = next.decks[1].playing;
         if (a != b)

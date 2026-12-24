@@ -31,6 +31,28 @@ int main()
     assert(!decode(nullptr, packet.size(), f));
     assert(f.decks[0].playing); // failed packets cannot overwrite last valid frame
 
+    CcDecoder cc;
+    for (std::size_t i = 0; i < packet.size(); ++i)
+        assert(cc.accept(16, 100 + int(i), packet[i], f) == (i + 1 == packet.size()));
+    assert(f.decks[0].playing && f.decks[0].liveBpm10 == 1300);
+    assert(!cc.accept(16, 100, packet[0], f));
+    assert(!cc.accept(16, 102, packet[2], f)); // incomplete/out of order
+    for (std::size_t i = 1; i < packet.size(); ++i)
+        assert(!cc.accept(16, 100 + int(i), packet[i], f));
+    for (std::size_t i = 0; i < packet.size(); ++i)
+        assert(!cc.accept(15, 100 + int(i), packet[i], f));
+
+    constexpr std::int64_t timestamp = 1798123456789;
+    const std::string_view line = "[Controller] RBMIXLIVE1:1798123456789:7d52420103000a140a011601360736070f0f\n";
+    LogFrame log;
+    assert(decodeLog(line, timestamp + 1000, log));
+    assert(log.timestamp == timestamp && log.frame.decks[0].liveBpm10 == 1300);
+    assert(!decodeLog(line, timestamp + logTimeoutMs, log));
+    assert(!decodeLog(line, timestamp - 1, log));
+    assert(!decodeLog(line.substr(0, line.size() - 2), timestamp, log));
+    assert(!decodeLog("RBMIXLIVE1:1798123456789:zz52420103000a140a011601360736070f0f\n", timestamp, log));
+    assert(!decodeLog("other log line\n", timestamp, log));
+
     State s;
     assert(!s.fresh(0));
     s.accept(f, 100);
