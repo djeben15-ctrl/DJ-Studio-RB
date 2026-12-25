@@ -3,6 +3,8 @@
 #include "LiveGenreCore.h"
 #include "NextTrackCore.h"
 #include "DJLearningCore.h"
+#include "DJRecognitionJobs.h"
+#include "DJRecognitionReview.h"
 #ifdef RB_SMART_MIX_BUNDLED
 #include "RBHitsData.h"
 #endif
@@ -187,6 +189,9 @@ public:
         const auto modelFile=cache("set-learning.tsv");if(modelFile.existsAsFile()&&modelFile.getSize()<2*1024*1024)nextModel.restore(modelFile.loadFileAsString().toStdString());
         const auto djFile=cache("dj-learning.tsv");
         if(djFile.existsAsFile()&&djFile.getSize()<=8*1024*1024)djLearning.import(djFile.loadFileAsString().toStdString());
+        const auto reviewFile=cache("dj-recognition-review-v1.txt");
+        if(reviewFile.existsAsFile()&&reviewFile.getSize()<=8*1024*1024)
+            recognitionReport=rbsmart::recognition::restoreReport(reviewFile.loadFileAsString().toStdString());
         syncButtons(); showReference();
     }
     ~SmartMixPanel() override
@@ -195,6 +200,8 @@ public:
         verificationToken->store(-1);
         for(auto& token:analysisTokens) token->store(-1);
         libraryToken->store(-1);
+        recognitionCancel->store(true);
+        recognitionPool.removeAllJobs(true,10000);
         list.setModel(nullptr);
         libraryPool.removeAllJobs(true,5000);
         catalogPool.removeAllJobs(true,5000);
@@ -371,7 +378,7 @@ private:
     juce::ComboBox deckChoice,sourceFilter,targetGenre,energyChoice,sequenceChoice;
     juce::TextEditor year,tonic,genreInput;
     juce::ListBox list;
-    juce::ThreadPool analysisPool{1},tempoPool{1},networkPool{1},downloadPool{1},libraryPool{1},catalogPool{1};
+    juce::ThreadPool analysisPool{1},tempoPool{1},networkPool{1},downloadPool{1},libraryPool{1},catalogPool{1},recognitionPool{1};
     std::unique_ptr<juce::FileChooser> chooser,csvChooser;
     std::vector<Hit> localHits,onlineHits,bundledHits,datedHits,libraryTracks,rankingHits,results,combinedCatalog;
     bool catalogDirty=true,catalogBuilding=false;
@@ -384,6 +391,10 @@ private:
     int djProfile=0;
     bool djLibraryComplete=false;
     std::unique_ptr<juce::FileChooser> djChooser;
+    rbsmart::recognition::Report recognitionReport;
+    bool recognitionBusy=false;
+    juce::String recognitionMessage;
+    std::shared_ptr<std::atomic<bool>> recognitionCancel=std::make_shared<std::atomic<bool>>(false);
     int genreEditorDeck=-1,genreEditorSerial=-1;
     std::unordered_map<std::string,size_t> libraryByPath;
     std::unordered_map<std::string,Hit> referenceCache;
@@ -1199,6 +1210,153 @@ private:
         const bool csv=cache("musica-faltante.csv").replaceWithText(js(rbsmart::djExportWishlist(wants,true)));
         return txt&&csv;
     }
+    void recognitionProgress(const juce::String& text)
+    {
+        recognitionMessage=text;djLab.setTooltip(text+" | DJ LAB > Detener reconocimiento");
+        status.setText(text,juce::dontSendNotification);
+    }
+    void recognitionFinished(const juce::String& text)
+    {
+        recognitionBusy=false;recognitionMessage.clear();djLab.setButtonText("DJ LAB");
+        djLab.setTooltip("Aprender sets, perfiles DJ, reconocimiento local y musica faltante.");
+        status.setText(text,juce::dontSendNotification);
+    }
+    void startRecognitionIndex(std::vector<Hit> tracks)
+    {
+        if(recognitionBusy)return;
+        if(tracks.empty()){status.setText("No hay pistas en la carpeta seleccionada.",juce::dontSendNotification);return;}
+        if(libraryScanning){status.setText("Espera a que termine el analisis de biblioteca antes de indexar huellas.",juce::dontSendNotification);return;}
+        recognitionBusy=true;recognitionCancel=std::make_shared<std::atomic<bool>>(false);
+        djLab.setButtonText("DJ LAB *");recognitionProgress("Preparando huellas locales...");
+        const auto db=cache("dj-acoustic-v1.sqlite");
+        juce::Component::SafePointer<SmartMixPanel> safe(this);
+        const auto token=recognitionCancel;
+        recognitionPool.addJob(std::function<void()>([safe,token,tracks=std::move(tracks),db]{
+#if JUCE_MAC
+            pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND,0);
+#endif
+            auto progress=[safe,token](const juce::String& msg){
+                juce::MessageManager::callAsync([safe,token,msg]{if(auto* self=safe.getComponent())if(self->recognitionCancel==token&&self->recognitionBusy)self->recognitionProgress(msg);});
+            };
+            const auto result=rbsmart::recognition::indexLibrary(tracks,db,[token]{return token->load();},progress);
+            juce::MessageManager::callAsync([safe,token,result]{
+                if(auto* self=safe.getComponent())if(self->recognitionCancel==token){
+                    const auto text="Huellas: "+juce::String(result.added)+" nuevas, "+juce::String(result.saved)+" previas, "+juce::String(result.skipped)+" omitidas";
+                    self->recognitionFinished(text+(result.error.empty()?juce::String{}:" | "+js(result.error)));
+                    juce::AlertWindow::showMessageBoxAsync(result.complete?juce::MessageBoxIconType::InfoIcon:juce::MessageBoxIconType::WarningIcon,
+                        "Indice acustico local",text+(result.error.empty()?juce::String{}:"\n"+js(result.error))+"\nPuedes reanudar el indice sin repetir los archivos guardados. Ahora usa DJ LAB > Reconocer video.");
+                }
+            });
+        }));
+    }
+    void chooseRecognitionFolder()
+    {
+        if(recognitionBusy)return;
+        djChooser=std::make_unique<juce::FileChooser>("Elige una subcarpeta de tu biblioteca ya analizada",juce::File{},"");
+        juce::Component::SafePointer<SmartMixPanel> safe(this);
+        djChooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,[safe](const juce::FileChooser& fc){
+            if(auto* self=safe.getComponent()){
+                const auto folder=fc.getResult();if(!folder.isDirectory())return;
+                std::vector<Hit> selected;
+                for(const auto& h:self->libraryTracks)if(juce::File(js(h.path)).isAChildOf(folder))selected.push_back(h);
+                self->startRecognitionIndex(std::move(selected));
+            }
+        });
+    }
+    void confirmRecognitionIndex()
+    {
+        if(recognitionBusy||libraryTracks.empty())return;
+        juce::Component::SafePointer<SmartMixPanel> safe(this);
+        juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon,"Indexar biblioteca completa",
+            "Se procesaran "+juce::String(int(libraryTracks.size()))+" archivos locales. Puede tardar horas y ocupar varios GB en bibliotecas grandes. Empieza por una carpeta pequena; no lo hagas durante una sesion en vivo. El avance se guarda por archivo.",
+            "Indexar","Cancelar",this,juce::ModalCallbackFunction::create([safe](int result){if(result)if(auto* self=safe.getComponent())self->startRecognitionIndex(self->libraryTracks);}));
+    }
+    void chooseRecognitionVideo()
+    {
+        if(recognitionBusy)return;
+        if(libraryTracks.empty()||!cache("dj-acoustic-v1.sqlite").existsAsFile()){
+            status.setText("Primero indexa huellas de tu biblioteca desde DJ LAB.",juce::dontSendNotification);return;
+        }
+        djChooser=std::make_unique<juce::FileChooser>("Selecciona video o audio local",juce::File{},"*.mp4;*.mov;*.m4a;*.mp3;*.wav");
+        juce::Component::SafePointer<SmartMixPanel> safe(this);
+        djChooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe](const juce::FileChooser& fc){
+            if(auto* self=safe.getComponent()){
+                const auto f=fc.getResult();if(f.existsAsFile())self->startRecognitionVideo(f);
+            }
+        });
+    }
+    void startRecognitionVideo(const juce::File& file)
+    {
+        if(recognitionBusy)return;
+        if(libraryScanning){status.setText("Espera a que termine el analisis de biblioteca.",juce::dontSendNotification);return;}
+        recognitionBusy=true;recognitionCancel=std::make_shared<std::atomic<bool>>(false);
+        djLab.setButtonText("DJ LAB *");recognitionProgress("Abriendo video local...");const auto db=cache("dj-acoustic-v1.sqlite");
+        const auto reviewFile=cache("dj-recognition-review-v1.txt"), csv=cache("dj-reconocimiento.csv");
+        const auto token=recognitionCancel;juce::Component::SafePointer<SmartMixPanel> safe(this);
+        recognitionPool.addJob(std::function<void()>([safe,token,tracks=libraryTracks,file,db,reviewFile,csv]{
+#if JUCE_MAC
+            pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND,0);
+#endif
+            auto progress=[safe,token](const juce::String& msg){
+                juce::MessageManager::callAsync([safe,token,msg]{if(auto* self=safe.getComponent())if(self->recognitionCancel==token&&self->recognitionBusy)self->recognitionProgress(msg);});
+            };
+            std::string error;auto report=rbsmart::recognition::recognizeVideo(tracks,file,db,[token]{return token->load();},progress,error);
+            bool saved=false;
+            if(!report.segments.empty()){
+                saved=reviewFile.replaceWithText(js(rbsmart::recognition::serializeReport(report)));
+                if(!csv.replaceWithText(js(rbsmart::recognition::reportCsv(report))))saved=false;
+            }
+            juce::MessageManager::callAsync([safe,token,report=std::move(report),saved,error]()mutable{
+                if(auto* self=safe.getComponent())if(self->recognitionCancel==token){
+                    const int candidates=int(std::count_if(report.segments.begin(),report.segments.end(),[](const auto& s){return s.candidate;}));
+                    const auto msg="Reconocimiento: "+juce::String(candidates)+" candidatos | "+juce::String(int(report.segments.size())-candidates)+" tramos sin identificar";
+                    const bool hasReport=!report.segments.empty();
+                    if(hasReport)self->recognitionReport=std::move(report);
+                    self->recognitionFinished(msg+(error.empty()?juce::String{}:" | "+js(error))+(hasReport&&!saved?" | Informe no guardado":""));
+                    if(hasReport)self->showRecognitionReview();
+                    else juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"No se pudo reconocer el video",error.empty()?juce::String("No se obtuvieron tramos."):js(error));
+                }
+            });
+        }));
+    }
+    void showRecognitionReview()
+    {
+        if(recognitionReport.segments.empty())return;
+        std::unordered_set<int> initial;
+        for(size_t i=0;i<recognitionReport.segments.size();++i){
+            const auto& segment=recognitionReport.segments[i];if(!segment.candidate)continue;
+            const auto it=djLearning.rows.find({recognitionReport.source,int(i)+1});
+            if(it!=djLearning.rows.end()&&rbsmart::djIdentity(it->second)==rbsmart::djIdentity(segment.track.artist,segment.track.title))initial.insert(int(i));
+        }
+        juce::Component::SafePointer<SmartMixPanel> safe(this);
+        juce::DialogWindow::LaunchOptions dialog;
+        dialog.dialogTitle="DJ Track Recognition | Revisar coincidencias";
+        dialog.dialogBackgroundColour=juce::Colour(17,23,34);
+        dialog.content.setOwned(new DJRecognitionReview(recognitionReport,std::move(initial),[safe](const auto& report,const auto& ids){
+            if(auto* self=safe.getComponent())self->learnRecognitionReport(report,ids);
+        }));
+        dialog.componentToCentreAround=this;dialog.escapeKeyTriggersCloseButton=true;
+        dialog.useNativeTitleBar=true;dialog.resizable=true;dialog.launchAsync();
+    }
+    void learnRecognitionReport(const rbsmart::recognition::Report& report,const std::vector<int>& ids)
+    {
+        if(ids.empty())return;
+        const auto text=rbsmart::recognition::confirmedTracklist(report,ids);
+        auto model=djLearning;for(auto it=model.rows.begin();it!=model.rows.end();){
+            if(it->first.first==report.source)it=model.rows.erase(it);else ++it;
+        }
+        const auto imported=model.import(text);
+        if(imported.added!=int(ids.size())||imported.rejected){
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"No se guardo el aprendizaje","Hay filas no validas o se alcanzo el limite de DJ LAB. No se cambio tu aprendizaje.");return;
+        }
+        if(!cache("dj-learning.tsv").replaceWithText(js(model.serialize()))){
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"No se guardo el aprendizaje","No se pudo escribir el archivo de aprendizaje. No se cambio tu memoria.");return;
+        }
+        djLearning=std::move(model);const bool saved=saveDJNotebook();search();
+        status.setText(juce::String(imported.added)+" temas confirmados | DJ Learning actualizado"+(saved?"":" | Bloc no guardado"),juce::dontSendNotification);
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon,"DJ Learning actualizado",
+            juce::String(imported.added)+" temas confirmados. Las transiciones solo se aprenden entre tramos consecutivos confirmados. Los tramos desconocidos quedan sin identificar.");
+    }
     void showDJLab()
     {
         juce::PopupMenu menu;
@@ -1209,6 +1367,15 @@ private:
         menu.addItem(4,"Exportar pendientes TXT...");
         menu.addItem(5,"Exportar pendientes CSV...");
         menu.addItem(6,"Confirmar pista sonando (memoria)",!liveReference().path.empty());
+        menu.addSeparator();
+        menu.addSectionHeader(recognitionBusy?"RECONOCIMIENTO | "+recognitionMessage:juce::String("DJ TRACK RECOGNITION"));
+        menu.addItem(20,"Indexar huellas de una carpeta...",!recognitionBusy&&!libraryScanning&&!libraryTracks.empty());
+        menu.addItem(21,"Indexar huellas de toda la biblioteca...",!recognitionBusy&&!libraryScanning&&!libraryTracks.empty());
+        menu.addItem(22,"Reconocer video MP4 / audio local...",!recognitionBusy&&!libraryScanning&&!libraryTracks.empty());
+        menu.addItem(23,"Detener reconocimiento / indice",recognitionBusy);
+        menu.addItem(24,"Revisar ultimo informe",!recognitionBusy&&!recognitionReport.segments.empty());
+        menu.addItem(25,"Ver informe CSV de coincidencias",cache("dj-reconocimiento.csv").existsAsFile());
+
         menu.addSeparator();
         menu.addSectionHeader("Perfiles DJ (pulso estimado y estilo declarado)");
         menu.addItem(10,"Sin perfil",true,djProfile==0);
@@ -1228,6 +1395,12 @@ private:
                 else if(id==4||id==5)self->exportDJFile(id==4?"RB-Musica-faltante.txt":"RB-Musica-faltante.csv",
                     rbsmart::djExportWishlist(rbsmart::djWishlist(self->djLearning,self->libraryTracks,self->djLibraryComplete),id==5));
                 else if(id==6){if(self->liveReference().path.empty())return;self->recordPlayingTrack(self->selected);self->search();self->status.setText("Referencia confirmada en memoria local.",juce::dontSendNotification);}
+                else if(id==20)self->chooseRecognitionFolder();
+                else if(id==21)self->confirmRecognitionIndex();
+                else if(id==22)self->chooseRecognitionVideo();
+                else if(id==23){self->recognitionCancel->store(true);self->recognitionProgress("Deteniendo ...");}
+                else if(id==24)self->showRecognitionReview();
+                else if(id==25)cache("dj-reconocimiento.csv").revealToUser();
                 else if(id>=10&&id<=10+rbsmart::djProfileCount){self->djProfile=id-10;self->search();}
                 else if(id==99)
                 {

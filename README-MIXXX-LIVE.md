@@ -1,9 +1,9 @@
-# RB Smart Mix — Mixxx 2.4.2 (V2.5.1: DJ LAB, Cumbia peruana y Smart Sequence)
+# RB Smart Mix — Mixxx 2.4.2 (V2.6: DJ Track Recognition)
 
 Esta rama conserva la biblioteca LITE, CSV y SET IA LOCAL de V2.2.
 Añade un monitor MIDI local de solo lectura para los decks A y B de Mixxx en Mac Intel
 (objetivo macOS 10.13). No sustituye Mixxx, no cambia la asignación de la DDJ-RB
-y no usa ni transmite audio.
+y el monitor MIDI no usa ni transmite audio. El reconocimiento V2.6 analiza archivos locales elegidos por el usuario sin transmitirlos.
 
 ## Preparación en tu Mac
 
@@ -148,6 +148,68 @@ escaneo» si el índice no está completo. No se descargan canciones.
    y arrastrar la primera pista a Mixxx manualmente.
 5. Cambiar referencia y comprobar que la lista y el azul se recalculan.
 6. Probar subir/bajar energía y el cambio de perfil. La compatibilidad se conserva.
+
+## V2.6 — DJ Track Recognition (beta local)
+
+DJ LAB conserva los cuatro perfiles y añade reconocimiento acustico en modo
+local. **No utiliza Internet ni descarga canciones.** Se comparan huellas
+derivadas del audio de archivos de tu biblioteca con segmentos de un video
+seleccionado en el Mac. El audio no se guarda; solo huellas, rutas y el informe
+local. El mapeo MIDI y los filtros anteriores no se modifican.
+
+### Cómo probar
+
+1. Abre Mixxx Live, activa SET INTELIGENTE y deja que termine ANALIZAR CARPETA.
+2. DJ LAB > Indexar huellas de una carpeta. Selecciona una carpeta pequeña
+   dentro de la biblioteca (por ejemplo, Cumbia). Es un proceso separado del
+   análisis BPM/Key. No lo inicies durante una presentación en vivo.
+3. Tras indexar, DJ LAB > Reconocer video MP4 / audio local. Selecciona un
+   MP4, MOV, M4A, MP3 o WAV compatible con el decodificador nativo de macOS.
+4. El informe muestra los tiempos aproximados en ventanas de 15 segundos,
+   los candidatos encontrados y los tramos sin identificar/ambiguos. Escucha
+   el video y verifica los candidatos. Pulsa solo las filas correctas y luego
+   Guardar confirmadas. Se reemplazan las confirmaciones anteriores del mismo
+   video (el cuadro de diálogo avisa), no las de otros sets.
+5. SET INTELIGENTE aprende enlaces únicamente entre filas consecutivas que
+   confirmaste. Los tramos no confirmados o desconocidos conservan huecos,
+   de modo que nunca se aprende una transición a través de ellos. Puedes
+   reabrir el último informe (incluido tras reiniciar) y ver su CSV.
+6. Repite por carpetas para ampliar el índice; DJ LAB permite detenerlo.
+   Cada archivo terminado queda guardado y volver a ejecutar no lo analiza
+   si su tamaño/fecha de modificación no cambió.
+
+### Alcance y límites
+
+- Huellas espectrales de tres bandas, comparación de alineación temporal,
+  detección de rivales y pruebas de velocidad aproximada ±3 %. No es un
+  servicio de reconocimiento de todo Internet. Los remixes, superposiciones,
+  versiones diferentes, cambios grandes de tono/tempo y fragmentos fuera
+  de las secciones indexadas pueden no reconocerse.
+- Por archivo se analizan hasta tres fragmentos de 30 s (inicio, zona central y
+  final, si hay duración suficiente). Es una primera versión de cobertura
+  parcial, no indexación de la pista completa. La recomendación debe
+  confirmarse personalmente; el contador de votos no es un porcentaje de certeza.
+- Se restringe a rutas aún presentes y a huellas con revisión vigente de la
+  biblioteca seleccionada. Las señales comunes de muchos archivos se ignoran.
+- Una biblioteca de decenas de miles de canciones puede tardar horas, consumir
+  varios GB y generar candidatos ambiguos. Prueba primero con 20–100 canciones,
+  amplía por carpetas y cancela desde DJ LAB si necesitas. Se detiene al detectar
+  menos de 2 GB libres en el disco del índice.
+- El bloc de música faltante sigue usando títulos de listas verificadas. Un
+  tramo sin identificar **no** demuestra que la canción falte en la biblioteca;
+  aparece en el informe CSV con el intervalo para identificación manual. Tras
+  averiguar su nombre puedes añadirlo mediante el TSV confirmado.
+- Se admiten videos con una pista de audio, de hasta 6 horas. Los tiempos son
+  aproximados desde el inicio del audio decodificado; no son marcas de mezcla
+  exactas. El análisis/cancelación conserva informes parciales cuando hay datos.
+- Archivos locales en `~/Library/Application Support/RBSmartMix/`:
+  `dj-acoustic-v1.sqlite` (huellas), `dj-reconocimiento.csv` y
+  `dj-recognition-review-v1.txt` (último informe), además del aprendizaje previo.
+  Copia de seguridad antes de eliminar cualquier índice.
+
+No se han identificado aún los nombres de las canciones de los cuatro videos
+aportados: para hacerlo el usuario debe ejecutar el reconocimiento contra su
+disco local. El programa no copia, reproduce ni reconstruye esas grabaciones.
 
 ## Alcance de esta prueba
 

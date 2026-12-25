@@ -34,6 +34,24 @@ jobs:
         run: |
           clang++ -O2 -std=c++17 -Wall -Wextra -Werror -I Source tests/dj_learning_tests.cpp -o /tmp/rb-dj-learning-tests
           /tmp/rb-dj-learning-tests
+      - name: Test local acoustic fingerprint matching
+        run: |
+          clang++ -O2 -std=c++17 -Wall -Wextra -Werror -I Source tests/dj_recognition_tests.cpp -o /tmp/rb-dj-recognition-tests
+          /tmp/rb-dj-recognition-tests
+          clang++ -O2 -std=c++17 -Wall -Wextra -Werror -I Source tests/dj_recognition_store_tests.cpp -lsqlite3 -o /tmp/rb-dj-recognition-store-tests
+          /tmp/rb-dj-recognition-store-tests
+      - name: Test native audio decoding on macOS
+        run: |
+          python3 - <<'PY'
+          import math, struct, wave
+          rate=44100
+          with wave.open('/tmp/rb-original-test.wav','wb') as f:
+              f.setnchannels(1); f.setsampwidth(2); f.setframerate(rate)
+              f.writeframes(b''.join(struct.pack('<h',int(6000*math.sin(2*math.pi*731*n/rate))) for n in range(19*rate)))
+          PY
+          afconvert -f m4af -d aac /tmp/rb-original-test.wav /tmp/rb-original-test.m4a
+          clang++ -std=c++17 -O2 -I Source tests/dj_video_audio_tests.cpp Source/DJVideoAudio.mm -framework AVFoundation -framework CoreMedia -framework AudioToolbox -framework Foundation -o /tmp/rb-video-audio-test
+          /tmp/rb-video-audio-test /tmp/rb-original-test.m4a
       - name: Configure independent app
         run: |
           cmake -S . -B build -DRB_SMART_MIX_ONLY=ON \
@@ -52,12 +70,12 @@ jobs:
           cp TUTORIAL-RB-SMART-MIX-UNIVERSAL.md Resources/CATALOG-SOURCE.md dist/RB-Smart-Mix-Universal/
           cp README-MIXXX-LIVE.md Resources/DJ-LAB-tracklist.tsv dist/RB-Smart-Mix-Universal/
           cp -R Resources/Mixxx dist/RB-Smart-Mix-Universal/
-          ditto -c -k --sequesterRsrc --keepParent dist/RB-Smart-Mix-Universal "dist/RB-Smart-Mix-Universal-V2.5.1-MIXXX-LIVE-PREVIEW-macOS-Intel.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/RB-Smart-Mix-Universal "dist/RB-Smart-Mix-Universal-V2.6-MIXXX-LIVE-PREVIEW-macOS-Intel.zip"
       - name: Upload independent ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: RB-Smart-Mix-Universal-V2.5.1-MIXXX-LIVE-PREVIEW-macOS-High-Sierra
-          path: dist/RB-Smart-Mix-Universal-V2.5.1-MIXXX-LIVE-PREVIEW-macOS-Intel.zip
+          name: RB-Smart-Mix-Universal-V2.6-MIXXX-LIVE-PREVIEW-macOS-High-Sierra
+          path: dist/RB-Smart-Mix-Universal-V2.6-MIXXX-LIVE-PREVIEW-macOS-Intel.zip
           if-no-files-found: error
           retention-days: 14
 
