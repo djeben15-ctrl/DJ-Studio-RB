@@ -88,16 +88,35 @@ struct DJLearning {
     double energy(const std::string& id)const
     {auto i=energies.find(id);return i==energies.end()?0:double(i->second.first)/i->second.second;}
 };
-struct DJProfile {const char* name;double low,median,high;int seconds,windows;};
-inline constexpr DJProfile djProfiles[]={
-    {"DJ Francis ft. DJ Zelgo - Megamix Variado Vol. 04",75.0,101.3,127.3,2232,74},
-    {"Discoteca Mix Variado Full Bailables 2025",96.4,103.6,128.1,2879,96}
+// Audio-only aggregate pulse measurements from the four user-supplied videos.
+// Genre and artist affinity for the cumbia sets comes from their declared titles,
+// not automatic recognition of individual songs or observed song transitions.
+struct DJProfile {
+    const char* name;double low,median,high;int seconds,windows;
+    const char* declaredGenre;const char* declaredArtists;
 };
+inline constexpr DJProfile djProfiles[]={
+    {"DJ Francis ft. DJ Zelgo - Megamix Variado Vol. 04",75.0,101.3,127.3,2232,74,"",""},
+    {"Discoteca Mix Variado Full Bailables 2025",96.4,103.6,128.1,2879,96,"",""},
+    {"Mix Cumbia Peruana 2026",101.7,113.8,127.0,3488,116,"Cumbia","La Bella Luz;Bella Luz;Grupo 5;Corazon Serrano;Son del Duke"},
+    {"Mix Cumbias Peruanas 2025 Vol. 2",102.0,116.8,129.8,3836,128,"Cumbia","La Bella Luz;Bella Luz;Corazon Serrano;Son del Duke"}
+};
+inline constexpr int djProfileCount=static_cast<int>(sizeof(djProfiles)/sizeof(djProfiles[0]));
+inline const DJProfile* djProfileAt(int id)
+{return id>0&&id<=djProfileCount?&djProfiles[id-1]:nullptr;}
+inline std::unordered_set<std::string> djProfileArtistIds(const DJProfile* p)
+{
+    std::unordered_set<std::string> ids;
+    if(!p)return ids;
+    std::istringstream in(p->declaredArtists);std::string artist;
+    while(std::getline(in,artist,';')){auto id=genreFold(artist);if(!id.empty())ids.insert(std::move(id));}
+    return ids;
+}
 struct DJOptions{
     std::string target,text;
     bool related=false;
     int energy=0; // -1 lower, 0 maintain, +1 raise (BPM proxy when no curated rating)
-    double profileBpm=0;
+    const DJProfile* profile=nullptr;
     size_t length=1;
 };
 inline bool djBlue(const Hit& a,const Hit& b)
@@ -113,6 +132,8 @@ std::vector<DJChoice> djRank(const std::vector<Hit>& catalog,const LiveGenreInde
     const auto seedTrack=djIdentity(seed.artist,seed.title),q=genreFold(options.text);
     const bool st=hasBpm(seed.bpm);if(!st&&sk.empty())return {};
     const auto se=learned.energy(seedTrack);
+    const auto profileGenres=options.profile?genreCodes(options.profile->declaredGenre):std::vector<std::string>{};
+    const auto profileArtists=djProfileArtistIds(options.profile);
     std::vector<DJChoice> list;
     const bool reached=genreIntersects(sg,tg);
     for(size_t i=0;i<catalog.size();++i)
@@ -154,7 +175,11 @@ std::vector<DJChoice> djRank(const std::vector<Hit>& catalog,const LiveGenreInde
                 else {const auto direction=delta*options.energy;cost-=direction*2.8;if(direction<=0)cost+=8;}
             }
         }
-        if(options.profileBpm>0&&hasBpm(h.bpm))cost+=std::min(10.0,std::abs(h.bpm-options.profileBpm)*0.15);
+        // Soft affinity only, never admits a track rejected by the musical checks above.
+        // The median is a pulse estimate (possibly half/double-time).
+        if(options.profile&&hasBpm(h.bpm))cost+=std::min(10.0,std::abs(h.bpm-options.profile->median)*0.15);
+        if(!profileGenres.empty()&&genreIntersects(profileGenres,g))cost-=3.0;
+        if(profileArtists.count(p.artist))cost-=3.0;
         list.push_back({{i,fit,cost,dist,personal,tm,km,km&&sk==p.key,inferred},cross,gv>0||tv>0,target,strict,cost});
     }
     std::sort(list.begin(),list.end(),[&](const DJChoice& a,const DJChoice& b){

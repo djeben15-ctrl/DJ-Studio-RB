@@ -52,5 +52,23 @@ int main(){
     assert(incomplete[0].state=="Pendiente de escaneo");
     assert(djCsv("=cmd")=="\"'=cmd\"");
     assert(djExportWishlist(want,true).find("Prioridad")!=std::string::npos);
+    assert(djProfileCount==4&&!djProfileAt(0)&&!djProfileAt(5));
+    assert(djProfileAt(3)->median==113.8&&djProfileAt(4)->median==116.8);
+    assert(djProfileArtistIds(djProfileAt(3)).count("grupo5")&&
+           !djProfileArtistIds(djProfileAt(4)).count("grupo5"));
+    const auto cpSeed=song("Ref","Inicio","Cumbia",114,"8A","/music/ref");
+    const std::vector<Hit> cpTracks{
+        song("Otros","Compatible","Cumbia",114,"8A","/music/a"),
+        song("Grupo 5","Compatible","Cumbia",114,"8A","/music/b"),
+        song("Grupo 5","No compatible","Cumbia",114,"2B","/music/c"),
+        song("Grupo 5","Muy rapido","Cumbia",140,"8A","/music/d")
+    };
+    LiveGenreIndex cpIndex;cpIndex.rebuild(cpTracks);
+    DJOptions cpOpts;cpOpts.profile=djProfileAt(3);
+    auto cpRank=djRank(cpTracks,cpIndex,cpSeed,memory,learning,cpOpts,allowed,10);
+    assert(cpRank.size()==2&&cpRank.front().choice.index==1&&cpRank.front().blue);
+    cpOpts.profile=djProfileAt(4);
+    cpRank=djRank(cpTracks,cpIndex,cpSeed,memory,learning,cpOpts,allowed,10);
+    assert(cpRank.size()==2&&cpRank.front().choice.index==0);
     std::cout<<"DJ Learning, wishlist, bridges, blue reference and safety checks OK\n";
 }

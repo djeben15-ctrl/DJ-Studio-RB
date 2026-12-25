@@ -1,4 +1,4 @@
-# RB Smart Mix — Mixxx 2.4.2 (V2.5: DJ LAB y Smart Sequence)
+# RB Smart Mix — Mixxx 2.4.2 (V2.5.1: DJ LAB, Cumbia peruana y Smart Sequence)
 
 Esta rama conserva la biblioteca LITE, CSV y SET IA LOCAL de V2.2.
 Añade un monitor MIDI local de solo lectura para los decks A y B de Mixxx en Mac Intel
@@ -105,15 +105,23 @@ una referencia, usa una copia revisada con nombre de set distinto o conserva una
 copia del TSV local y edítalo con la aplicación cerrada. Máximo 5000 filas.
 Solo se guarda metadata, nunca los videos ni su audio.
 
-**Perfiles incluidos (fuente: dos videos aportados, análisis agregado de audio):**
+**Perfiles incluidos (fuente: cuatro videos aportados, análisis agregado de audio):**
 
 | Fuente | Duracion | Ventanas de 30 s aprox. | Pulso estimado P25 / mediana / P75 |
 |---|---:|---:|---|
 | DJ Francis ft. DJ Zelgo — Megamix Variado Vol. 04 | 37:12 | 74 | 75 / 101.3 / 127.3 BPM |
 | Discoteca Mix Variado Full Bailables 2025 | 47:59 | 96 | 96.4 / 103.6 / 128.1 BPM |
+| Mix Cumbia Peruana 2026 | 58:08 | 116 | 101.7 / 113.8 / 127.0 BPM |
+| Mix Cumbias Peruanas 2025 Vol. 2 | 1:03:56 | 128 | 102.0 / 116.8 / 129.8 BPM |
 
 Seleccionar un perfil añade una preferencia suave por su pulso mediano, sin
-relajar compatibilidad. El pulso puede ser mitad/doble de los BPM reales.
+relajar compatibilidad. Desde V2.5.1, los dos perfiles de Cumbia peruana
+también favorecen suavemente el género Cumbia y coincidencias exactas de los
+artistas mencionados en los títulos aportados (La Bella Luz, Corazón Serrano,
+Son del Duke y Grupo 5 para el set 2026). Son metadatos declarados, no una
+identificación automática de canciones. Para pedir explícitamente un cambio de
+género, elige Cumbia en el selector de destino. El pulso puede ser mitad/doble
+de los BPM reales.
 No se han identificado títulos, versiones, género por ventana ni transiciones
 de estos videos: para ello es necesario un tracklist verificado. El script
 opcional `tools/analyze_dj_profiles.py` documenta el análisis independiente

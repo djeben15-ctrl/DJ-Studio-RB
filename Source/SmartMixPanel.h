@@ -1210,11 +1210,14 @@ private:
         menu.addItem(5,"Exportar pendientes CSV...");
         menu.addItem(6,"Confirmar pista sonando (memoria)",!liveReference().path.empty());
         menu.addSeparator();
-        menu.addSectionHeader("Perfil de pulso (estimado, no identifica canciones)");
+        menu.addSectionHeader("Perfiles DJ (pulso estimado y estilo declarado)");
         menu.addItem(10,"Sin perfil",true,djProfile==0);
-        menu.addItem(11,"Francis + Zelgo | 101 BPM aprox.",true,djProfile==1);
-        menu.addItem(12,"Discoteca 2025 | 104 BPM aprox.",true,djProfile==2);
-        menu.addItem(13,"Ver perfiles y limites");
+        for(int i=1;i<=rbsmart::djProfileCount;++i)
+        {
+            const auto* profile=rbsmart::djProfileAt(i);
+            menu.addItem(10+i,juce::String(profile->name)+" | "+juce::String(profile->median,0)+" BPM aprox.",true,djProfile==i);
+        }
+        menu.addItem(99,"Ver perfiles y limites");
         juce::Component::SafePointer<SmartMixPanel> safe(this);
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&djLab),[safe](int id){
             if(auto* self=safe.getComponent())
@@ -1225,9 +1228,22 @@ private:
                 else if(id==4||id==5)self->exportDJFile(id==4?"RB-Musica-faltante.txt":"RB-Musica-faltante.csv",
                     rbsmart::djExportWishlist(rbsmart::djWishlist(self->djLearning,self->libraryTracks,self->djLibraryComplete),id==5));
                 else if(id==6){if(self->liveReference().path.empty())return;self->recordPlayingTrack(self->selected);self->search();self->status.setText("Referencia confirmada en memoria local.",juce::dontSendNotification);}
-                else if(id>=10&&id<=12){self->djProfile=id-10;self->search();}
-                else if(id==13)juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon,"Perfiles DJ de referencia",
-                    "Francis + Zelgo: 37 min, 74 ventanas; P25/mediana/P75: 75 / 101.3 / 127.3 BPM.\nDiscoteca 2025: 48 min, 96 ventanas; 96.4 / 103.6 / 128.1 BPM.\nPulso estimado del audio, puede ser mitad/doble. No se han identificado canciones ni orden de generos. Importa un TSV confirmado para aprender transiciones reales.");
+                else if(id>=10&&id<=10+rbsmart::djProfileCount){self->djProfile=id-10;self->search();}
+                else if(id==99)
+                {
+                    juce::String details;
+                    for(const auto& profile:rbsmart::djProfiles)
+                    {
+                        details+=juce::String(profile.name)+": "+juce::String(profile.seconds/60)+" min "+juce::String(profile.seconds%60)+" s, "+
+                            juce::String(profile.windows)+" ventanas. P25/mediana/P75: "+juce::String(profile.low,1)+" / "+
+                            juce::String(profile.median,1)+" / "+juce::String(profile.high,1)+" BPM.\n";
+                        if(juce::String(profile.declaredGenre).isNotEmpty())
+                            details+="Estilo y artistas mencionados en el titulo: "+juce::String(profile.declaredGenre)+" | "+juce::String(profile.declaredArtists)+"\n";
+                        details+="\n";
+                    }
+                    details+="Pulso estimado: puede ser mitad/doble. El perfil favorece el pulso y metadatos declarados, nunca cambia las reglas BPM/Key. No identifica canciones ni secuencias. Importa un TSV confirmado para aprender transiciones reales.";
+                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon,"Perfiles DJ de referencia",details);
+                }
             }
         });
     }
@@ -1622,7 +1638,7 @@ private:
                 if(targetGenre.getSelectedId()>1)opts.target=targetGenre.getText().toStdString();
                 opts.energy=energyChoice.getSelectedId()==2?1:(energyChoice.getSelectedId()==3?-1:0);
                 opts.length=sequenceChoice.getSelectedId()==2?3:(sequenceChoice.getSelectedId()==3?5:(sequenceChoice.getSelectedId()==4?10:1));
-                if(djProfile>0&&djProfile<=2)opts.profileBpm=rbsmart::djProfiles[djProfile-1].median;
+                opts.profile=rbsmart::djProfileAt(djProfile);
                 const auto plan=rbsmart::djPlan(catalog,genreIndex,seed,nextModel,djLearning,opts,[&](const Hit& h){
                     return libraryByPath.find(h.path)!=libraryByPath.end();
                 });
@@ -1658,9 +1674,9 @@ private:
                 else if(opts.length>1)description="Secuencia "+juce::String(static_cast<int>(results.size()))+"/"+juce::String(static_cast<int>(opts.length))+" | "+genre;
                 else description="SIGUIENTE | "+juce::String(static_cast<int>(results.size()))+" sugerencias | "+genre;
                 if(!opts.target.empty()&&!seed.path.empty())description+=reached?" | Destino alcanzable":" | Sin ruta al destino";
-                if(djProfile>0)description+=" | Perfil DJ";
+                if(opts.profile)description+=" | Perfil DJ";
                 status.setText(description,juce::dontSendNotification);
-                status.setTooltip("Azul = BPM y Key compatibles con referencia actual | Pasos: respecto al anterior | +/-8% | sin repetir recientes | "+description);
+                status.setTooltip("Azul = BPM y Key compatibles con referencia actual | Pasos: respecto al anterior | +/-8% | sin repetir recientes | "+description+(opts.profile?" | "+juce::String(opts.profile->name):juce::String{}));
 
             }
             else if(browseTop.getToggleState())
